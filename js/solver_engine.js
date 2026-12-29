@@ -572,7 +572,7 @@
         };
     }
 
-    function rebalanceShares(shares, changedKey, rawNewValue) {
+    function rebalanceShares(shares, changedKey, rawNewValue, lockedKeys = []) {
         const keys = Object.keys(shares);
         const result = {};
         if (keys.length === 0) return result;
@@ -581,29 +581,44 @@
             return result;
         }
 
-        const clamped = Math.max(0, Math.min(100, Number.isFinite(rawNewValue) ? rawNewValue : 0));
-        const remainder = 100 - clamped;
-        const otherKeys = keys.filter(k => k !== changedKey);
-        const otherSum = otherKeys.reduce((sum, k) => sum + Math.max(0, Number(shares[k]) || 0), 0);
+        const lockedSet = new Set((Array.isArray(lockedKeys) ? lockedKeys : []).filter(k => k !== changedKey && keys.includes(k)));
+        let lockedSum = 0;
+        lockedSet.forEach(k => {
+            const val = round(Math.max(0, Math.min(100, Number(shares[k]) || 0)), 1);
+            result[k] = val;
+            lockedSum += val;
+        });
 
+        const maxAllowed = Math.max(0, round(100 - lockedSum, 1));
+        const freeKeys = keys.filter(k => k !== changedKey && !lockedSet.has(k));
+
+        if (freeKeys.length === 0) {
+            result[changedKey] = maxAllowed;
+            return result;
+        }
+
+        const clamped = Math.max(0, Math.min(maxAllowed, Number.isFinite(rawNewValue) ? rawNewValue : 0));
         result[changedKey] = round(clamped, 1);
 
-        if (otherSum <= EPSILON) {
-            const even = remainder / otherKeys.length;
-            otherKeys.forEach(k => { result[k] = round(even, 1); });
+        const remainder = Math.max(0, round(maxAllowed - result[changedKey], 1));
+        const freeSum = freeKeys.reduce((sum, k) => sum + Math.max(0, Number(shares[k]) || 0), 0);
+
+        if (freeSum <= EPSILON) {
+            const even = remainder / freeKeys.length;
+            freeKeys.forEach(k => { result[k] = round(even, 1); });
         } else {
-            otherKeys.forEach(k => {
-                const weight = Math.max(0, Number(shares[k]) || 0) / otherSum;
+            freeKeys.forEach(k => {
+                const weight = Math.max(0, Number(shares[k]) || 0) / freeSum;
                 result[k] = round(remainder * weight, 1);
             });
         }
 
-        // Fix any 0.1 rounding drift on the largest other key so total is always exact 100.0
+        // Fix any 0.1 rounding drift on the largest unlocked key so locked keys never move
         const currentTotal = keys.reduce((sum, k) => sum + result[k], 0);
         const drift = round(100 - currentTotal, 1);
         if (Math.abs(drift) > 0) {
-            let adjustKey = otherKeys[0];
-            otherKeys.forEach(k => {
+            let adjustKey = freeKeys[0];
+            freeKeys.forEach(k => {
                 if (result[k] > result[adjustKey]) adjustKey = k;
             });
             result[adjustKey] = round(Math.max(0, result[adjustKey] + drift), 1);

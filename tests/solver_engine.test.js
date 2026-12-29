@@ -232,6 +232,18 @@ test('rebalanceShares scales other products proportionally and always sums to ex
     assert.equal(even.pregel, 40);
     assert.equal(even.grof, 30);
     assert.equal(even.htf, 30);
+
+    // Locked slider stays exact while only the remaining unlocked slider moves
+    const locked = rebalanceShares({ pregel: 20, grof: 50, htf: 30 }, 'pregel', 45, ['htf']);
+    assert.equal(locked.htf, 30);
+    assert.equal(locked.pregel, 45);
+    assert.equal(locked.grof, 25);
+
+    // Clamps changed slider so locked slider never moves
+    const clamped = rebalanceShares({ pregel: 20, grof: 50, htf: 30 }, 'pregel', 85, ['htf']);
+    assert.equal(clamped.htf, 30);
+    assert.equal(clamped.pregel, 70);
+    assert.equal(clamped.grof, 0);
 });
 
 test('simulateLineShares by % of time converts hours accurately without mutating base state', () => {

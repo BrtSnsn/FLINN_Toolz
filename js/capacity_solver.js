@@ -652,6 +652,7 @@
                 open: simUiState[lineId] ? simUiState[lineId].open : false,
                 mode: 'mix',
                 shares: deriveSharesFromLine(lr, 'mix'),
+                locked: {},
                 totalTons: lr.targetTons,
                 useMaxFit: false
             };
@@ -661,10 +662,31 @@
             const sameKeys = curKeys.length === enabledKeys.length && enabledKeys.every(k => curKeys.includes(k));
             if (!sameKeys) {
                 simUiState[lineId].shares = deriveSharesFromLine(lr, simUiState[lineId].mode);
+                simUiState[lineId].locked = {};
             }
         }
         return simUiState[lineId];
     }
+
+    function getLockedKeys(st) {
+        return Object.keys(st.locked || {}).filter(k => st.locked[k] && st.shares.hasOwnProperty(k));
+    }
+
+    window.toggleSimLock = function (lineId, product) {
+        const st = ensureSimState(lineId);
+        const enabledKeys = Object.keys(st.shares);
+        if (enabledKeys.length < 2) return;
+
+        if (!st.locked) st.locked = {};
+        if (st.locked[product]) {
+            st.locked[product] = false;
+        } else {
+            const lockedCount = getLockedKeys(st).length;
+            if (lockedCount >= enabledKeys.length - 2) return;
+            st.locked[product] = true;
+        }
+        renderSimulatorDrawer(lineId);
+    };
 
     window.toggleLineSimulator = function (lineId) {
         const st = ensureSimState(lineId);
@@ -673,6 +695,7 @@
             // Seed from latest live plan each time the drawer opens
             const res = solvePlant(appState);
             st.shares = deriveSharesFromLine(res.lines[lineId], st.mode);
+            st.locked = {};
             st.totalTons = res.lines[lineId].targetTons;
             st.useMaxFit = false;
         }
@@ -691,6 +714,7 @@
         st.mode = mode;
         const res = solvePlant(appState);
         st.shares = deriveSharesFromLine(res.lines[lineId], mode);
+        st.locked = {};
         st.totalTons = res.lines[lineId].targetTons;
         st.useMaxFit = false;
         renderSimulatorDrawer(lineId);
@@ -715,13 +739,16 @@
 
     window.onSimSliderInput = function (lineId, product, value) {
         const st = ensureSimState(lineId);
-        const num = parseFloat(value);
-        st.shares = rebalanceShares(st.shares, product, Number.isFinite(num) ? num : 0);
+        const lockedKeys = getLockedKeys(st);
+        if (lockedKeys.includes(product)) return;
 
-        // Update all slider positions in-place without destroying focus
+        const num = parseFloat(value);
+        st.shares = rebalanceShares(st.shares, product, Number.isFinite(num) ? num : 0, lockedKeys);
+
+        // Update slider positions in-place (including clamping the dragged slider when a lock caps it)
         Object.keys(st.shares).forEach(k => {
             const slider = document.getElementById(`sim_range_${lineId}_${k}`);
-            if (slider && k !== product) {
+            if (slider) {
                 slider.value = st.shares[k];
             }
         });
@@ -765,21 +792,41 @@
             </div>
         ` : '';
 
-        const slidersHtml = enabledKeys.map(p => `
-            <div class="sim-slider-row">
-                <div class="sim-slider-head">
-                    <span class="sim-prod-label">
-                        <span class="legend-dot seg-${p}"></span>
-                        ${PRODUCT_LABELS[p]}
-                    </span>
-                    <span class="sim-val-readout" id="sim_lbl_${lineId}_${p}">0.0% → 0.0 t</span>
+        const lockedKeys = getLockedKeys(st);
+        const maxLockable = Math.max(0, enabledKeys.length - 2);
+
+        const slidersHtml = enabledKeys.map(p => {
+            const isLocked = lockedKeys.includes(p);
+            const canLockMore = isLocked || lockedKeys.length < maxLockable;
+            const lockBtnHtml = enabledKeys.length >= 3 ? `
+                <button type="button"
+                    class="sim-lock-btn ${isLocked ? 'is-locked' : ''}"
+                    id="sim_lock_${lineId}_${p}"
+                    ${canLockMore ? '' : 'disabled'}
+                    onclick="toggleSimLock('${lineId}', '${p}')"
+                    title="${isLocked ? 'Unlock this slider' : (canLockMore ? 'Lock this slider so only the others move' : 'At least 2 sliders must stay unlocked')}">
+                    ${isLocked ? '🔒' : '🔓'}
+                </button>
+            ` : '';
+
+            return `
+                <div class="sim-slider-row ${isLocked ? 'is-locked' : ''}">
+                    <div class="sim-slider-head">
+                        <span class="sim-prod-label">
+                            <span class="legend-dot seg-${p}"></span>
+                            ${PRODUCT_LABELS[p]}
+                            ${lockBtnHtml}
+                        </span>
+                        <span class="sim-val-readout" id="sim_lbl_${lineId}_${p}">0.0% → 0.0 t</span>
+                    </div>
+                    <input type="range" min="0" max="100" step="0.5" value="${st.shares[p] ?? 0}"
+                        id="sim_range_${lineId}_${p}"
+                        class="sim-range range-${p}"
+                        ${isLocked ? 'disabled' : ''}
+                        oninput="onSimSliderInput('${lineId}', '${p}', this.value)">
                 </div>
-                <input type="range" min="0" max="100" step="0.5" value="${st.shares[p] ?? 0}"
-                    id="sim_range_${lineId}_${p}"
-                    class="sim-range range-${p}"
-                    oninput="onSimSliderInput('${lineId}', '${p}', this.value)">
-            </div>
-        `).join('');
+            `;
+        }).join('');
 
         drawer.innerHTML = `
             <div class="sim-mode-bar">
