@@ -174,3 +174,44 @@ test('Zero run rate or zero OEE with positive target produces explicit error dia
     assert.ok(res.warnings.some(w => w.message.includes('run rate is 0 t/h')));
     assert.ok(res.warnings.some(w => w.message.includes('OEE is 0%')));
 });
+
+test('Multi-line overflow spills to Line 2 then Line 3 before leaving remainder as overtime on Line 1', () => {
+    const state = createDefaultState();
+    // L1: 120 * 0.80 = 96 run hrs; Pregel 80 h (rank 1), HTF 60 t @ 2 t/h = 30 h -> 16 h fit (32 t), 28 t overflow
+    state.lines.l1.oee = 80;
+    state.lines.l1.products.pregel.rate = 1;
+    state.lines.l1.products.pregel.target = 80;
+    state.lines.l1.products.pregel.rank = 1;
+    state.lines.l1.products.htf.rate = 2;
+    state.lines.l1.products.htf.target = 60;
+    state.lines.l1.products.htf.rank = 3;
+    state.lines.l1.products.htf.overflowTo = 'l2,l3';
+
+    // L2: 120 * 0.50 = 60 run hrs; home HTF = 135 t @ 2.5 t/h = 54 h -> 6 h spare = 15 t fit
+    state.lines.l2.oee = 50;
+    state.lines.l2.products.htf.rate = 2.5;
+    state.lines.l2.products.htf.target = 135;
+
+    // L3: enabled HTF @ 2 t/h, 120 * 0.50 = 60 run hrs; home HTF = 110 t = 55 h -> 5 h spare = 10 t fit
+    state.lines.l3.oee = 50;
+    state.lines.l3.products.htf.enabled = true;
+    state.lines.l3.products.htf.rate = 2;
+    state.lines.l3.products.htf.target = 110;
+
+    // 28 t overflow -> 15 t to L2, 10 t to L3, 3 t left as OT on L1 (1.5 run h / 0.80 OEE = 1.875 clock h)
+    const res = solvePlant(state);
+    assert.equal(res.lines.l1.products.htf.homeDeliverableTons, 32);
+    assert.equal(res.lines.l1.products.htf.spillOutTons, 25);
+    assert.deepEqual(res.lines.l1.products.htf.spills, [
+        { to: 'l2', tons: 15 },
+        { to: 'l3', tons: 10 }
+    ]);
+    assert.equal(res.lines.l1.products.htf.curtailedTons, 3);
+    assert.equal(res.lines.l2.spillInTons, 15);
+    assert.equal(res.lines.l3.spillInTons, 10);
+    assert.equal(res.lines.l2.extraClockHours, 0);
+    assert.equal(res.lines.l3.extraClockHours, 0);
+    assert.equal(res.lines.l1.extraClockHours, 1.875);
+    assert.equal(res.plant.totalDeliverableTons, 382); // 80 + 32 + 135 + 15 + 110 + 10
+    assert.equal(res.plant.totalShortfallTons, 3);
+});

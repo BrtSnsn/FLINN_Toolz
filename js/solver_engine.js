@@ -140,9 +140,10 @@
                 const rank = (Number.isInteger(rankRaw) && rankRaw >= 1 && rankRaw <= PRODUCTS.length)
                     ? rankRaw
                     : (idx + 1);
-                const overflowTo = (typeof srcP.overflowTo === 'string' && (srcP.overflowTo === 'overtime' || LINES.includes(srcP.overflowTo)))
-                    ? srcP.overflowTo
-                    : 'overtime';
+                const overflowTargets = typeof srcP.overflowTo === 'string' && srcP.overflowTo !== 'overtime'
+                    ? [...new Set(srcP.overflowTo.split(',').map(s => s.trim()).filter(id => id && id !== l && LINES.includes(id)))]
+                    : [];
+                const overflowTo = overflowTargets.length > 0 ? overflowTargets.join(',') : 'overtime';
 
                 if (!enabled && target > 0) {
                     warnings.push({
@@ -157,12 +158,14 @@
                     rate,
                     target: enabled ? target : 0,
                     rank,
-                    overflowTo: overflowTo === l ? 'overtime' : overflowTo,
+                    overflowTo,
+                    overflowTargets,
                     requiredRunHours: 0,
                     homeRunHours: 0,
                     homeDeliverableTons: 0,
                     spillOutTons: 0,
                     spillOutTo: null,
+                    spills: [],
                     spillBlockedReason: null,
                     curtailedTons: 0,
                     shortfallRunHours: 0,
@@ -250,91 +253,100 @@
             line.spareRunHours = round(remainingRunHours);
         });
 
-        // Pass 2: One-hop spill from source line overflow into target line spare run hours
+        // Pass 2: Loop-free ordered spill from source line overflow into target line(s) spare run hours
         LINES.forEach(l => {
             const sourceLine = lineWork[l];
             const ordered = PRODUCTS
                 .map((p, idx) => ({ p, idx, item: sourceLine.products[p] }))
-                .filter(entry => entry.item.enabled && entry.item.curtailedTons > EPSILON && entry.item.overflowTo !== 'overtime')
+                .filter(entry => entry.item.enabled && entry.item.curtailedTons > EPSILON && entry.item.overflowTargets.length > 0)
                 .sort((a, b) => (a.item.rank - b.item.rank) || (a.idx - b.idx));
 
             ordered.forEach(({ p, item }) => {
-                const targetLineId = item.overflowTo;
-                const targetLine = lineWork[targetLineId];
-                const targetProd = targetLine ? targetLine.products[p] : null;
+                let totalSpilled = 0;
 
-                if (!targetLine || !targetProd || !targetProd.enabled) {
-                    item.spillBlockedReason = 'not_eligible';
-                    warnings.push({
-                        severity: 'warning',
-                        message: `${sourceLine.label} → ${LINE_LABELS[targetLineId] || targetLineId}: ${PRODUCT_LABELS[p]} spill blocked (target line cannot run ${PRODUCT_LABELS[p]}).`
-                    });
-                    return;
-                }
+                for (const targetLineId of item.overflowTargets) {
+                    if (item.curtailedTons <= EPSILON) break;
 
-                if (targetProd.rate <= EPSILON) {
-                    item.spillBlockedReason = 'zero_rate';
-                    warnings.push({
-                        severity: 'warning',
-                        message: `${sourceLine.label} → ${targetLine.label}: ${PRODUCT_LABELS[p]} spill blocked (${targetLine.label} run rate is 0 t/h).`
-                    });
-                    return;
-                }
+                    const targetLine = lineWork[targetLineId];
+                    const targetProd = targetLine ? targetLine.products[p] : null;
 
-                if (targetLine.oee <= EPSILON) {
-                    item.spillBlockedReason = 'zero_oee';
-                    warnings.push({
-                        severity: 'warning',
-                        message: `${sourceLine.label} → ${targetLine.label}: ${PRODUCT_LABELS[p]} spill blocked (${targetLine.label} OEE is 0%).`
-                    });
-                    return;
-                }
-
-                if (targetLine.spareRunHours <= EPSILON) {
-                    item.spillBlockedReason = 'target_full';
-                    warnings.push({
-                        severity: 'warning',
-                        message: `${sourceLine.label} → ${targetLine.label}: ${PRODUCT_LABELS[p]} spill blocked (${targetLine.label} has no spare hours).`
-                    });
-                    return;
-                }
-
-                const overflowTons = item.curtailedTons;
-                const neededTargetRunHours = overflowTons / targetProd.rate;
-                const allocTargetRunHours = Math.min(targetLine.spareRunHours, neededTargetRunHours);
-                const spilledTons = Math.min(overflowTons, allocTargetRunHours * targetProd.rate);
-
-                if (spilledTons > EPSILON) {
-                    targetLine.spareRunHours = round(Math.max(0, targetLine.spareRunHours - allocTargetRunHours));
-
-                    item.spillOutTons = round(spilledTons);
-                    item.spillOutTo = targetLineId;
-                    const remaining = Math.max(0, overflowTons - spilledTons);
-                    item.curtailedTons = remaining > EPSILON ? round(remaining) : 0;
-
-                    sourceLine.spillOut.push({
-                        to: targetLineId,
-                        toLabel: targetLine.label,
-                        product: p,
-                        tons: round(spilledTons),
-                        targetRunHours: round(allocTargetRunHours)
-                    });
-
-                    targetLine.spillIn.push({
-                        from: l,
-                        fromLabel: sourceLine.label,
-                        product: p,
-                        tons: round(spilledTons),
-                        runHours: round(allocTargetRunHours)
-                    });
-
-                    if (item.curtailedTons > EPSILON) {
-                        item.spillBlockedReason = 'partial_fit';
+                    if (!targetLine || !targetProd || !targetProd.enabled) {
+                        item.spillBlockedReason = 'not_eligible';
                         warnings.push({
                             severity: 'warning',
-                            message: `${sourceLine.label} → ${targetLine.label}: Only ${round(spilledTons, 2)} t of ${PRODUCT_LABELS[p]} fit; ${round(item.curtailedTons, 2)} t remains as overtime on ${sourceLine.label}.`
+                            message: `${sourceLine.label} → ${LINE_LABELS[targetLineId] || targetLineId}: ${PRODUCT_LABELS[p]} spill blocked (target line cannot run ${PRODUCT_LABELS[p]}).`
+                        });
+                        continue;
+                    }
+
+                    if (targetProd.rate <= EPSILON) {
+                        item.spillBlockedReason = 'zero_rate';
+                        warnings.push({
+                            severity: 'warning',
+                            message: `${sourceLine.label} → ${targetLine.label}: ${PRODUCT_LABELS[p]} spill blocked (${targetLine.label} run rate is 0 t/h).`
+                        });
+                        continue;
+                    }
+
+                    if (targetLine.oee <= EPSILON) {
+                        item.spillBlockedReason = 'zero_oee';
+                        warnings.push({
+                            severity: 'warning',
+                            message: `${sourceLine.label} → ${targetLine.label}: ${PRODUCT_LABELS[p]} spill blocked (${targetLine.label} OEE is 0%).`
+                        });
+                        continue;
+                    }
+
+                    if (targetLine.spareRunHours <= EPSILON) {
+                        item.spillBlockedReason = 'target_full';
+                        warnings.push({
+                            severity: 'warning',
+                            message: `${sourceLine.label} → ${targetLine.label}: ${PRODUCT_LABELS[p]} spill blocked (${targetLine.label} has no spare hours).`
+                        });
+                        continue;
+                    }
+
+                    const overflowTons = item.curtailedTons;
+                    const neededTargetRunHours = overflowTons / targetProd.rate;
+                    const allocTargetRunHours = Math.min(targetLine.spareRunHours, neededTargetRunHours);
+                    const spilledTons = Math.min(overflowTons, allocTargetRunHours * targetProd.rate);
+
+                    if (spilledTons > EPSILON) {
+                        targetLine.spareRunHours = round(Math.max(0, targetLine.spareRunHours - allocTargetRunHours));
+
+                        totalSpilled += spilledTons;
+                        item.spills.push({ to: targetLineId, tons: round(spilledTons) });
+                        if (!item.spillOutTo) item.spillOutTo = targetLineId;
+
+                        const remaining = Math.max(0, overflowTons - spilledTons);
+                        item.curtailedTons = remaining > EPSILON ? round(remaining) : 0;
+
+                        sourceLine.spillOut.push({
+                            to: targetLineId,
+                            toLabel: targetLine.label,
+                            product: p,
+                            tons: round(spilledTons),
+                            targetRunHours: round(allocTargetRunHours)
+                        });
+
+                        targetLine.spillIn.push({
+                            from: l,
+                            fromLabel: sourceLine.label,
+                            product: p,
+                            tons: round(spilledTons),
+                            runHours: round(allocTargetRunHours)
                         });
                     }
+                }
+
+                item.spillOutTons = round(totalSpilled);
+                if (item.spillOutTons > EPSILON && item.curtailedTons > EPSILON) {
+                    item.spillBlockedReason = 'partial_fit';
+                    const targetChain = item.overflowTargets.map(id => LINE_LABELS[id] || id).join(' → ');
+                    warnings.push({
+                        severity: 'warning',
+                        message: `${sourceLine.label} → ${targetChain}: Only ${round(item.spillOutTons, 2)} t of ${PRODUCT_LABELS[p]} fit; ${round(item.curtailedTons, 2)} t remains as overtime on ${sourceLine.label}.`
+                    });
                 }
             });
         });

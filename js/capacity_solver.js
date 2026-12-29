@@ -230,14 +230,30 @@
                 : enabledProducts.map(p => {
                     const prod = line.products[p];
                     const overflowTargets = getEligibleOverflowTargets(l, p);
-                    // If currently selected overflow line is no longer eligible, keep option visible as warning or fall back cleanly
-                    const hasSelectedTarget = prod.overflowTo === 'overtime' || overflowTargets.includes(prod.overflowTo);
-                    const overflowOptions = [
-                        `<option value="overtime" ${prod.overflowTo === 'overtime' ? 'selected' : ''}>Overtime (stay on ${LINE_LABELS[l]})</option>`,
-                        ...overflowTargets.map(tl => `<option value="${tl}" ${prod.overflowTo === tl ? 'selected' : ''}>Spill → ${LINE_LABELS[tl]}</option>`)
+                    const optionEntries = [
+                        { value: 'overtime', label: `Overtime (stay on ${LINE_LABELS[l]})` },
+                        ...overflowTargets.map(tl => ({ value: tl, label: `Spill → ${LINE_LABELS[tl]}` }))
                     ];
+                    if (overflowTargets.length >= 2) {
+                        for (let i = 0; i < overflowTargets.length; i++) {
+                            for (let j = 0; j < overflowTargets.length; j++) {
+                                if (i === j) continue;
+                                const first = overflowTargets[i];
+                                const second = overflowTargets[j];
+                                optionEntries.push({
+                                    value: `${first},${second}`,
+                                    label: `Spill → ${LINE_LABELS[first]}, then ${LINE_LABELS[second]}`
+                                });
+                            }
+                        }
+                    }
+                    const hasSelectedTarget = optionEntries.some(opt => opt.value === prod.overflowTo);
+                    const overflowOptions = optionEntries.map(
+                        opt => `<option value="${opt.value}" ${prod.overflowTo === opt.value ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`
+                    );
                     if (!hasSelectedTarget) {
-                        overflowOptions.push(`<option value="${escapeHtml(prod.overflowTo)}" selected>Spill → ${escapeHtml(LINE_LABELS[prod.overflowTo] || prod.overflowTo)} (ineligible)</option>`);
+                        const badLabels = prod.overflowTo.split(',').map(id => LINE_LABELS[id] || id).join(' → ');
+                        overflowOptions.push(`<option value="${escapeHtml(prod.overflowTo)}" selected>Spill → ${escapeHtml(badLabels)} (ineligible)</option>`);
                     }
 
                     return `
@@ -345,10 +361,12 @@
         if (!checked) {
             appState.lines[lineId].products[product].target = 0;
             appState.lines[lineId].products[product].overflowTo = 'overtime';
-            // If another line was spilling this product into lineId, reset it to overtime
+            // Remove lineId from any other line's overflow target chain for this product
             LINES.forEach(other => {
-                if (appState.lines[other].products[product].overflowTo === lineId) {
-                    appState.lines[other].products[product].overflowTo = 'overtime';
+                const cur = appState.lines[other].products[product].overflowTo;
+                if (typeof cur === 'string' && cur !== 'overtime') {
+                    const remaining = cur.split(',').filter(id => id && id !== lineId);
+                    appState.lines[other].products[product].overflowTo = remaining.length > 0 ? remaining.join(',') : 'overtime';
                 }
             });
         }
@@ -582,8 +600,10 @@
             if (item.status === 'error') card.classList.add('status-error');
 
             const tags = [];
-            if (item.spillOutTons > 0) {
-                tags.push(`<span class="result-tag tag-spilled">↳ ${item.spillOutTons.toFixed(1)} t → ${escapeHtml(LINE_LABELS[item.spillOutTo])}</span>`);
+            if (Array.isArray(item.spills) && item.spills.length > 0) {
+                item.spills.forEach(s => {
+                    tags.push(`<span class="result-tag tag-spilled">↳ ${s.tons.toFixed(1)} t → ${escapeHtml(LINE_LABELS[s.to])}</span>`);
+                });
             }
             if (item.curtailedTons > 0) {
                 const tagCls = item.status === 'error' ? 'tag-error' : 'tag-curtailed';
