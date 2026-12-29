@@ -3,64 +3,62 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Weekly 3-Line Production Capacity Solver</title>
+    <title>Weekly Capacity Planner — FLINN Toolz</title>
 
     <!-- Standardized Directory CSS Links: Base first, then Specific -->
     <link rel="stylesheet" href="css/global.css">
     <link rel="stylesheet" href="css/solver.css">
 </head>
 <body>
-    <!-- Header Section -->
+    <!-- Header -->
     <header class="solver-header">
         <div class="header-left">
             <a href="index.html" class="back-link">← Overview</a>
             <div>
-                <span class="brand-title">Capacity Solver</span>
-                <span class="brand-subtitle">3-Line Weekly Production Planner</span>
-            </div>
-            <div class="mode-switch" role="button" tabindex="0" onclick="toggleEngineMode()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleEngineMode();}">
-                <span id="modeA_label" class="mode-pill active-a">MODE A: Cap &amp; Curtail</span>
-                <span id="modeB_label" class="mode-pill">MODE B: Calc Extra Hrs</span>
+                <span class="brand-title">Capacity Planner</span>
+                <span class="brand-subtitle">Weekly 3-Line Parallel Operator Simulator</span>
             </div>
         </div>
 
         <div class="header-right">
-            <label class="toggle-chip">
-                <input type="checkbox" id="shared_operator_toggle" autocomplete="off" onchange="runSolverPipeline()">
-                <span>Shared Solo Operator (168 h)</span>
-            </label>
-            <button type="button" class="btn-reset" onclick="resetAllOverrides()">Reset Overrides</button>
+            <button type="button" id="btn_undo_reset" class="btn-secondary hidden" onclick="undoReset()">↩ Undo Reset</button>
+            <button type="button" class="btn-reset" onclick="resetPlanner()">Reset All</button>
         </div>
     </header>
 
-    <div id="global_alert_banner" class="alert-banner hidden">
-        Invalid Configuration: Over-constrained parameters detected. Check highlighted fields.
+    <!-- State Load Notice Banner -->
+    <div id="notice_banner" class="notice-banner hidden">
+        <span id="notice_message"></span>
+        <button type="button" class="notice-dismiss" onclick="dismissNotice()">Dismiss</button>
     </div>
 
     <!-- Main Workspace -->
     <main class="solver-main">
-        <!-- Top Overview Strip -->
+        <!-- Live Diagnostics (Zero rate / Zero OEE / Blocked Spill / 168 h limit) -->
+        <section id="warnings_panel" class="warnings-panel hidden" aria-live="polite"></section>
+
+        <!-- Plant Summary Bar -->
         <section class="overview-grid">
-            <div id="master_feedback_card" class="hud-card">
-                <span id="feedback_title" class="hud-title">System Status</span>
-                <div id="feedback_metric" class="hud-metric">0.00 TONS</div>
-                <p id="feedback_desc" class="hud-desc">Enter baselines and optional overrides to simulate weekly capacity.</p>
+            <div id="operator_hud_card" class="hud-card status-green">
+                <span id="operator_hud_title" class="hud-title">Operator Extra Shift Time</span>
+                <div id="operator_hud_metric" class="hud-metric">0.0 h</div>
+                <p id="operator_hud_desc" class="hud-desc">Lines run in parallel; extra shift time equals the longest line.</p>
             </div>
 
             <div class="panel-card global-summary-card">
-                <span class="card-eyebrow">Global Plant Performance (Line 1 + Line 2 + Line 3)</span>
+                <span class="card-eyebrow">Plant Weekly Output (Within 5/7)</span>
                 <div class="summary-stats-row">
-                    <div class="stat-tile">
-                        <span class="stat-label">Baseline (t)</span>
-                        <div id="global_summary_baseline" class="stat-value">0.00</div>
-                    </div>
                     <div class="stat-tile active-tile">
-                        <span class="stat-label">Active (t)</span>
-                        <div id="global_summary_active" class="stat-value">0.00</div>
+                        <span class="stat-label">Deliverable (t)</span>
+                        <div id="plant_deliverable" class="stat-value">0.00</div>
                     </div>
-                    <div id="global_summary_delta_box" class="stat-tile status-green">
-                        <span class="stat-label">Delta (t)</span>
-                        <div id="global_summary_delta" class="stat-value">0.00</div>
+                    <div class="stat-tile">
+                        <span class="stat-label">Target (t)</span>
+                        <div id="plant_target" class="stat-value">0.00</div>
+                    </div>
+                    <div id="plant_shortfall_box" class="stat-tile status-green">
+                        <span class="stat-label">Shortfall (t)</span>
+                        <div id="plant_shortfall" class="stat-value">0.00</div>
                     </div>
                 </div>
             </div>
@@ -77,17 +75,17 @@
                         <span style="text-align: right;">Yearly (t)</span>
                     </div>
                     <div class="proj-row">
-                        <span>Pregel (L1–L3)</span>
+                        <span>Pregel</span>
                         <span id="proj_mo_pregel" class="proj-num">0.00</span>
                         <span id="proj_yr_pregel" class="proj-num">0.00</span>
                     </div>
                     <div class="proj-row">
-                        <span>Grof (L1–L3)</span>
+                        <span>Grof</span>
                         <span id="proj_mo_grof" class="proj-num">0.00</span>
                         <span id="proj_yr_grof" class="proj-num">0.00</span>
                     </div>
                     <div class="proj-row">
-                        <span>HTF (L1–L3)</span>
+                        <span>HTF</span>
                         <span id="proj_mo_htf" class="proj-num">0.00</span>
                         <span id="proj_yr_htf" class="proj-num">0.00</span>
                     </div>
@@ -100,17 +98,17 @@
             </div>
         </section>
 
-        <!-- Scorecard Baselines Accordion -->
+        <!-- Collapsible "Can Run On & Run Rates" Settings -->
         <section class="panel-card accordion-card">
-            <button type="button" class="accordion-trigger" onclick="toggleAccordion('scorecard_panel')">
+            <button type="button" class="accordion-trigger" onclick="toggleAccordion('eligibility_panel')">
                 <span>
-                    Revise Scorecard Baselines
-                    <span class="muted-note">(default corporate values — all initialized to 0)</span>
+                    Line Capabilities &amp; Run Rates (t/h)
+                    <span class="muted-note">Choose which products can run on each line and their speed</span>
                 </span>
-                <span id="scorecard_panel_toggle_icon" class="accordion-icon">▶</span>
+                <span id="eligibility_panel_toggle_icon" class="accordion-icon" style="transform: rotate(90deg);">▶</span>
             </button>
-            <div id="scorecard_panel" class="scorecard-body hidden">
-                <!-- Populated dynamically for Line 1, Line 2, Line 3 -->
+            <div id="eligibility_panel" class="eligibility-body">
+                <!-- Populated dynamically -->
             </div>
         </section>
 
@@ -120,6 +118,8 @@
         </section>
     </main>
 
+    <!-- Pure Engine first, then Thin UI Controller -->
+    <script src="js/solver_engine.js"></script>
     <script src="js/capacity_solver.js"></script>
 </body>
 </html>
