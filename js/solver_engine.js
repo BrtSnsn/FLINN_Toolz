@@ -572,6 +572,156 @@
         };
     }
 
+    function rebalanceShares(shares, changedKey, rawNewValue) {
+        const keys = Object.keys(shares);
+        const result = {};
+        if (keys.length === 0) return result;
+        if (keys.length === 1) {
+            result[keys[0]] = 100;
+            return result;
+        }
+
+        const clamped = Math.max(0, Math.min(100, Number.isFinite(rawNewValue) ? rawNewValue : 0));
+        const remainder = 100 - clamped;
+        const otherKeys = keys.filter(k => k !== changedKey);
+        const otherSum = otherKeys.reduce((sum, k) => sum + Math.max(0, Number(shares[k]) || 0), 0);
+
+        result[changedKey] = round(clamped, 1);
+
+        if (otherSum <= EPSILON) {
+            const even = remainder / otherKeys.length;
+            otherKeys.forEach(k => { result[k] = round(even, 1); });
+        } else {
+            otherKeys.forEach(k => {
+                const weight = Math.max(0, Number(shares[k]) || 0) / otherSum;
+                result[k] = round(remainder * weight, 1);
+            });
+        }
+
+        // Fix any 0.1 rounding drift on the largest other key so total is always exact 100.0
+        const currentTotal = keys.reduce((sum, k) => sum + result[k], 0);
+        const drift = round(100 - currentTotal, 1);
+        if (Math.abs(drift) > 0) {
+            let adjustKey = otherKeys[0];
+            otherKeys.forEach(k => {
+                if (result[k] > result[adjustKey]) adjustKey = k;
+            });
+            result[adjustKey] = round(Math.max(0, result[adjustKey] + drift), 1);
+        }
+
+        return result;
+    }
+
+    function deriveSharesFromLine(lineResult, mode) {
+        const enabledKeys = PRODUCTS.filter(p => lineResult.products[p] && lineResult.products[p].enabled);
+        const shares = {};
+        if (enabledKeys.length === 0) return shares;
+
+        const values = enabledKeys.map(p => {
+            const item = lineResult.products[p];
+            if (mode === 'time') {
+                return Math.max(0, item.requiredRunHours || item.homeRunHours || 0);
+            }
+            return Math.max(0, item.target || 0);
+        });
+
+        const total = values.reduce((sum, v) => sum + v, 0);
+        if (total <= EPSILON) {
+            const even = 100 / enabledKeys.length;
+            enabledKeys.forEach(p => { shares[p] = round(even, 1); });
+        } else {
+            enabledKeys.forEach((p, i) => {
+                shares[p] = round((values[i] / total) * 100, 1);
+            });
+        }
+
+        // Eliminate rounding drift
+        const sumNow = enabledKeys.reduce((sum, p) => sum + shares[p], 0);
+        const drift = round(100 - sumNow, 1);
+        if (Math.abs(drift) > 0) {
+            let largest = enabledKeys[0];
+            enabledKeys.forEach(p => { if (shares[p] > shares[largest]) largest = p; });
+            shares[largest] = round(Math.max(0, shares[largest] + drift), 1);
+        }
+
+        return shares;
+    }
+
+    function simulateLineShares(baseState, lineId, options) {
+        const mode = options && options.mode === 'time' ? 'time' : 'mix';
+        const rawShares = (options && options.shares) ? options.shares : {};
+        const useMaxFit = Boolean(options && options.useMaxFit);
+        const totalTons = Math.max(0, Number(options && options.totalTons) || 0);
+
+        const currentResult = solvePlant(baseState);
+        const simState = cloneState(baseState);
+        const lineState = simState.lines[lineId];
+        const lineCurrent = currentResult.lines[lineId];
+        const enabledKeys = PRODUCTS.filter(p => lineState.products[p].enabled);
+
+        const simulatedTargets = {};
+        let maxMixTons = 0;
+        let simError = null;
+
+        if (mode === 'time') {
+            const availHrs = lineCurrent.availableRunHours;
+            enabledKeys.forEach(p => {
+                const pct = Math.max(0, Number(rawShares[p]) || 0);
+                const rate = Math.max(0, Number(lineState.products[p].rate) || 0);
+                const tons = availHrs > EPSILON && rate > EPSILON
+                    ? round(availHrs * (pct / 100) * rate, 2)
+                    : 0;
+                simulatedTargets[p] = tons;
+                lineState.products[p].target = tons;
+            });
+            if (availHrs <= EPSILON) {
+                simError = 'Set OEE (%) > 0% on this line to simulate by % of time.';
+            }
+        } else {
+            // Compute exact max output tons deliverable in 5/7 for this mix %
+            let hoursPerTon = 0;
+            let blockedZeroRate = false;
+            enabledKeys.forEach(p => {
+                const pct = Math.max(0, Number(rawShares[p]) || 0);
+                if (pct <= EPSILON) return;
+                const rate = Math.max(0, Number(lineState.products[p].rate) || 0);
+                if (rate <= EPSILON) {
+                    blockedZeroRate = true;
+                } else {
+                    hoursPerTon += (pct / 100) / rate;
+                }
+            });
+
+            if (!blockedZeroRate && hoursPerTon > EPSILON && lineCurrent.availableRunHours > EPSILON) {
+                maxMixTons = round(lineCurrent.availableRunHours / hoursPerTon, 2);
+            }
+
+            const effectiveTotal = useMaxFit ? maxMixTons : totalTons;
+            enabledKeys.forEach(p => {
+                const pct = Math.max(0, Number(rawShares[p]) || 0);
+                const tons = round(effectiveTotal * (pct / 100), 2);
+                simulatedTargets[p] = tons;
+                lineState.products[p].target = tons;
+            });
+
+            if (blockedZeroRate) {
+                simError = 'A product with >0% mix has a 0 t/h run rate.';
+            } else if (useMaxFit && lineCurrent.availableRunHours <= EPSILON) {
+                simError = 'Set OEE (%) > 0% to calculate max output in 5/7.';
+            }
+        }
+
+        const simResult = solvePlant(simState);
+        return {
+            simState,
+            currentResult,
+            simResult,
+            simulatedTargets,
+            maxMixTons,
+            simError
+        };
+    }
+
     return {
         SCHEMA_VERSION,
         MAX_WEEK_HOURS,
@@ -582,6 +732,9 @@
         PRODUCT_LABELS,
         createDefaultState,
         cloneState,
-        solvePlant
+        solvePlant,
+        rebalanceShares,
+        deriveSharesFromLine,
+        simulateLineShares
     };
 }));

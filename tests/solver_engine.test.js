@@ -3,6 +3,9 @@ const assert = require('node:assert/strict');
 const {
     createDefaultState,
     solvePlant,
+    rebalanceShares,
+    deriveSharesFromLine,
+    simulateLineShares,
     MAX_WEEK_HOURS
 } = require('../js/solver_engine.js');
 
@@ -214,4 +217,80 @@ test('Multi-line overflow spills to Line 2 then Line 3 before leaving remainder 
     assert.equal(res.lines.l1.extraClockHours, 1.875);
     assert.equal(res.plant.totalDeliverableTons, 382); // 80 + 32 + 135 + 15 + 110 + 10
     assert.equal(res.plant.totalShortfallTons, 3);
+});
+
+test('rebalanceShares scales other products proportionally and always sums to exact 100.0', () => {
+    const out = rebalanceShares({ pregel: 20, grof: 50, htf: 30 }, 'pregel', 45);
+    assert.equal(out.pregel, 45);
+    // Remaining 55 split 50:30 -> 34.4 and 20.6
+    assert.ok(Math.abs(out.grof - 34.4) < 0.05);
+    assert.ok(Math.abs(out.htf - 20.6) < 0.05);
+    assert.equal(Math.round((out.pregel + out.grof + out.htf) * 10) / 10, 100);
+
+    // Zero others case splits remainder evenly
+    const even = rebalanceShares({ pregel: 100, grof: 0, htf: 0 }, 'pregel', 40);
+    assert.equal(even.pregel, 40);
+    assert.equal(even.grof, 30);
+    assert.equal(even.htf, 30);
+});
+
+test('simulateLineShares by % of time converts hours accurately without mutating base state', () => {
+    const state = createDefaultState();
+    // 5 days * 24 * 100% * 80% OEE = 96 run hrs
+    state.lines.l1.oee = 80;
+    state.lines.l1.products.pregel.rate = 0.5;
+    state.lines.l1.products.grof.rate = 2;
+    state.lines.l1.products.htf.rate = 2;
+    state.lines.l1.products.pregel.target = 10;
+
+    const sim = simulateLineShares(state, 'l1', {
+        mode: 'time',
+        shares: { pregel: 25, grof: 25, htf: 50 }
+    });
+
+    // 25% of 96 = 24 h @ 0.5 = 12 t; 25% = 24 h @ 2 = 48 t; 50% = 48 h @ 2 = 96 t
+    assert.equal(sim.simError, null);
+    assert.equal(sim.simulatedTargets.pregel, 12);
+    assert.equal(sim.simulatedTargets.grof, 48);
+    assert.equal(sim.simulatedTargets.htf, 96);
+    assert.equal(sim.simResult.lines.l1.extraClockHours, 0);
+    assert.equal(state.lines.l1.products.pregel.target, 10); // base state untouched
+});
+
+test('simulateLineShares by % of output mix calculates exact T_max and overtime cost', () => {
+    const state = createDefaultState();
+    // 5 days * 24 * 100% * 80% OEE = 96 run hrs
+    state.lines.l1.oee = 80;
+    state.lines.l1.products.pregel.rate = 0.5; // slow product
+    state.lines.l1.products.grof.rate = 2;
+    state.lines.l1.products.htf.rate = 2;
+
+    // Mix: 40% pregel, 30% grof, 30% htf
+    // hoursPerTon = 0.40/0.5 + 0.30/2 + 0.30/2 = 0.80 + 0.15 + 0.15 = 1.10 h/t
+    // T_max = 96 / 1.10 = 87.2727... t
+    const simMax = simulateLineShares(state, 'l1', {
+        mode: 'mix',
+        shares: { pregel: 40, grof: 30, htf: 30 },
+        useMaxFit: true
+    });
+    assert.equal(simMax.simError, null);
+    assert.ok(Math.abs(simMax.maxMixTons - 87.27) < 0.02);
+    assert.equal(simMax.simResult.lines.l1.extraClockHours, 0);
+
+    // Fixed total = 110 t -> needs 121 run hrs -> 25 run hrs short / 0.80 = 31.25 extra clock hrs
+    const simFixed = simulateLineShares(state, 'l1', {
+        mode: 'mix',
+        shares: { pregel: 40, grof: 30, htf: 30 },
+        totalTons: 110,
+        useMaxFit: false
+    });
+    assert.equal(simFixed.simulatedTargets.pregel, 44);
+    assert.equal(simFixed.simulatedTargets.grof, 33);
+    assert.equal(simFixed.simulatedTargets.htf, 33);
+    assert.equal(simFixed.simResult.lines.l1.extraClockHours, 31.25);
+
+    const derived = deriveSharesFromLine(simFixed.simResult.lines.l1, 'mix');
+    assert.equal(derived.pregel, 40);
+    assert.equal(derived.grof, 30);
+    assert.equal(derived.htf, 30);
 });

@@ -938,6 +938,231 @@ body {
     line-height: 1.45;
 }
 
+/* Per-Line What-If Simulator Toggle & Drawer */
+.sim-toggle-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px dashed #93c5fd;
+    background-color: #f8fafc;
+    color: #1d4ed8;
+    font-size: 0.74rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.sim-toggle-btn:hover {
+    background-color: #eff6ff;
+    border-style: solid;
+    border-color: var(--accent-blue);
+}
+
+.sim-toggle-btn.is-open {
+    background-color: #eff6ff;
+    border-style: solid;
+    border-color: var(--accent-blue);
+    color: #1e3a8a;
+}
+
+.sim-drawer {
+    background-color: #f8fbff;
+    border: 1px solid #bfdbfe;
+    border-radius: 10px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.sim-mode-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    background-color: #e2e8f0;
+    padding: 3px;
+    border-radius: 8px;
+}
+
+.sim-mode-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 5px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.sim-mode-btn.active {
+    background-color: #ffffff;
+    color: #1d4ed8;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.sim-total-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+}
+
+.sim-total-row .input-field {
+    flex: 1;
+}
+
+.sim-chip-btn {
+    padding: 7px 10px;
+    border-radius: 6px;
+    border: 1px solid #93c5fd;
+    background-color: #ffffff;
+    color: #1d4ed8;
+    font-size: 0.68rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+}
+
+.sim-chip-btn:hover,
+.sim-chip-btn.active {
+    background-color: var(--accent-blue);
+    border-color: var(--accent-blue);
+    color: #ffffff;
+}
+
+.sim-sliders-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.sim-slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.sim-slider-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.72rem;
+}
+
+.sim-prod-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.sim-val-readout {
+    font-family: var(--font-mono);
+    font-size: 0.71rem;
+    font-weight: 700;
+    color: #1d4ed8;
+}
+
+.sim-range {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    cursor: pointer;
+    accent-color: var(--accent-blue);
+}
+
+.sim-range.range-pregel { accent-color: #6366f1; }
+.sim-range.range-grof   { accent-color: #0d9488; }
+.sim-range.range-htf    { accent-color: #3b82f6; }
+
+.sim-error-msg {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #b91c1c;
+    background-color: #fef2f2;
+    border: 1px solid #fecaca;
+    border-radius: 6px;
+    padding: 6px 8px;
+}
+
+.sim-compare-box {
+    background-color: #ffffff;
+    border: 1px solid #dbeafe;
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.72rem;
+}
+
+.sim-compare-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+}
+
+.sim-compare-label {
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+.sim-compare-vals {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.sim-delta-good { color: #047857; }
+.sim-delta-warn { color: #b45309; }
+.sim-delta-bad  { color: #b91c1c; }
+
+.sim-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.sim-apply-btn {
+    flex: 1;
+    padding: 7px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--accent-blue);
+    background-color: var(--accent-blue);
+    color: #ffffff;
+    font-size: 0.74rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.sim-apply-btn:hover {
+    background-color: #2563eb;
+}
+
+.sim-cancel-btn {
+    padding: 7px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background-color: #ffffff;
+    color: var(--text-muted);
+    font-size: 0.74rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.sim-cancel-btn:hover {
+    color: var(--text-main);
+    border-color: #cbd5e1;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1240px) {
     .overview-grid {

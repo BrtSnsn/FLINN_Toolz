@@ -12,13 +12,22 @@
         PRODUCT_LABELS,
         createDefaultState,
         cloneState,
-        solvePlant
+        solvePlant,
+        rebalanceShares,
+        deriveSharesFromLine,
+        simulateLineShares
     } = window.SolverEngine;
 
     const STORAGE_KEY = 'flinn_capacity_planner_v2';
 
     let appState = createDefaultState();
     let undoSnapshot = null;
+    // Ephemeral per-line What-If simulator state (never saved until user clicks Apply)
+    const simUiState = {
+        l1: null,
+        l2: null,
+        l3: null
+    };
 
     // UTF-8 safe Base64 helpers
     function encodeState(obj) {
@@ -338,9 +347,17 @@
                     <div class="spill-badges hidden" id="spills_${l}"></div>
 
                     <div class="line-headline" id="headline_${l}">
-                        <div class="headline-output">Deliverable: <strong>0.00 t</strong></div>
+                        <div class="headline-output">Deliverable: <strong>0.00 t</strong> within 5/7</div>
                         <div class="headline-shift shift-spare">0.0 h spare</div>
                     </div>
+
+                    ${enabledProducts.length > 0 ? `
+                        <button type="button" class="sim-toggle-btn ${simUiState[l] && simUiState[l].open ? 'is-open' : ''}" id="sim_btn_${l}" onclick="toggleLineSimulator('${l}')">
+                            <span>⚡ What-If Simulator (% Time / % Mix)</span>
+                            <span id="sim_arrow_${l}">${simUiState[l] && simUiState[l].open ? '▾' : '▸'}</span>
+                        </button>
+                        <div class="sim-drawer ${simUiState[l] && simUiState[l].open ? '' : 'hidden'}" id="sim_drawer_${l}"></div>
+                    ` : ''}
 
                     <div class="products-stack">
                         ${productCardsHtml}
@@ -410,7 +427,12 @@
 
         patchWarnings(result.warnings);
         patchPlantSummary(result.plant, result.lines);
-        LINES.forEach(l => patchLineCard(result.lines[l]));
+        LINES.forEach(l => {
+            patchLineCard(result.lines[l]);
+            if (simUiState[l] && simUiState[l].open) {
+                patchSimulatorPreview(l);
+            }
+        });
         saveState();
     }
 
@@ -617,6 +639,229 @@
                 <span>${tags.join(' ')}</span>
             `;
         });
+    }
+
+    // ---- Per-Line What-If Simulator (% Time / % Output Mix) ----
+    function ensureSimState(lineId, forceReset = false) {
+        const res = solvePlant(appState);
+        const lr = res.lines[lineId];
+        const enabledKeys = PRODUCTS.filter(p => lr.products[p].enabled);
+
+        if (!simUiState[lineId] || forceReset) {
+            simUiState[lineId] = {
+                open: simUiState[lineId] ? simUiState[lineId].open : false,
+                mode: 'mix',
+                shares: deriveSharesFromLine(lr, 'mix'),
+                totalTons: lr.targetTons,
+                useMaxFit: false
+            };
+        } else {
+            // Re-sync share keys if eligibility changed
+            const curKeys = Object.keys(simUiState[lineId].shares);
+            const sameKeys = curKeys.length === enabledKeys.length && enabledKeys.every(k => curKeys.includes(k));
+            if (!sameKeys) {
+                simUiState[lineId].shares = deriveSharesFromLine(lr, simUiState[lineId].mode);
+            }
+        }
+        return simUiState[lineId];
+    }
+
+    window.toggleLineSimulator = function (lineId) {
+        const st = ensureSimState(lineId);
+        st.open = !st.open;
+        if (st.open) {
+            // Seed from latest live plan each time the drawer opens
+            const res = solvePlant(appState);
+            st.shares = deriveSharesFromLine(res.lines[lineId], st.mode);
+            st.totalTons = res.lines[lineId].targetTons;
+            st.useMaxFit = false;
+        }
+        const btn = document.getElementById(`sim_btn_${lineId}`);
+        const arrow = document.getElementById(`sim_arrow_${lineId}`);
+        const drawer = document.getElementById(`sim_drawer_${lineId}`);
+        if (btn) btn.classList.toggle('is-open', st.open);
+        if (arrow) arrow.textContent = st.open ? '▾' : '▸';
+        if (drawer) drawer.classList.toggle('hidden', !st.open);
+        if (st.open) renderSimulatorDrawer(lineId);
+    };
+
+    window.setSimMode = function (lineId, mode) {
+        const st = ensureSimState(lineId);
+        if (st.mode === mode) return;
+        st.mode = mode;
+        const res = solvePlant(appState);
+        st.shares = deriveSharesFromLine(res.lines[lineId], mode);
+        st.totalTons = res.lines[lineId].targetTons;
+        st.useMaxFit = false;
+        renderSimulatorDrawer(lineId);
+    };
+
+    window.onSimTotalChange = function (lineId, value) {
+        const st = ensureSimState(lineId);
+        st.useMaxFit = false;
+        st.totalTons = value === '' ? 0 : Math.max(0, parseFloat(value) || 0);
+        const chip = document.getElementById(`sim_maxfit_${lineId}`);
+        if (chip) chip.classList.remove('active');
+        patchSimulatorPreview(lineId);
+    };
+
+    window.toggleSimMaxFit = function (lineId) {
+        const st = ensureSimState(lineId);
+        st.useMaxFit = !st.useMaxFit;
+        const chip = document.getElementById(`sim_maxfit_${lineId}`);
+        if (chip) chip.classList.toggle('active', st.useMaxFit);
+        patchSimulatorPreview(lineId);
+    };
+
+    window.onSimSliderInput = function (lineId, product, value) {
+        const st = ensureSimState(lineId);
+        const num = parseFloat(value);
+        st.shares = rebalanceShares(st.shares, product, Number.isFinite(num) ? num : 0);
+
+        // Update all slider positions in-place without destroying focus
+        Object.keys(st.shares).forEach(k => {
+            const slider = document.getElementById(`sim_range_${lineId}_${k}`);
+            if (slider && k !== product) {
+                slider.value = st.shares[k];
+            }
+        });
+        patchSimulatorPreview(lineId);
+    };
+
+    window.applySimulatorToLine = function (lineId) {
+        const st = ensureSimState(lineId);
+        const sim = simulateLineShares(appState, lineId, st);
+        if (sim.simError) return;
+
+        undoSnapshot = cloneState(appState);
+        document.getElementById('btn_undo_reset').classList.remove('hidden');
+
+        Object.entries(sim.simulatedTargets).forEach(([p, tons]) => {
+            appState.lines[lineId].products[p].target = tons;
+        });
+
+        st.open = false;
+        renderStructure();
+        recomputeAndPatch();
+    };
+
+    function renderSimulatorDrawer(lineId) {
+        const drawer = document.getElementById(`sim_drawer_${lineId}`);
+        if (!drawer) return;
+        const st = ensureSimState(lineId);
+        const enabledKeys = PRODUCTS.filter(p => appState.lines[lineId].products[p].enabled);
+
+        const totalControlHtml = st.mode === 'mix' ? `
+            <div class="sim-total-row">
+                <div class="input-field">
+                    <label for="sim_total_${lineId}">Total Target (t)</label>
+                    <input type="number" step="1" min="0" id="sim_total_${lineId}" value="${Number(st.totalTons || 0).toFixed(1)}"
+                        oninput="onSimTotalChange('${lineId}', this.value)" autocomplete="off" class="solver-input">
+                </div>
+                <button type="button" id="sim_maxfit_${lineId}" class="sim-chip-btn ${st.useMaxFit ? 'active' : ''}"
+                    onclick="toggleSimMaxFit('${lineId}')" title="Fill exact maximum tons inside the 5/7 window with 0 h overtime">
+                    Max in 5/7
+                </button>
+            </div>
+        ` : '';
+
+        const slidersHtml = enabledKeys.map(p => `
+            <div class="sim-slider-row">
+                <div class="sim-slider-head">
+                    <span class="sim-prod-label">
+                        <span class="legend-dot seg-${p}"></span>
+                        ${PRODUCT_LABELS[p]}
+                    </span>
+                    <span class="sim-val-readout" id="sim_lbl_${lineId}_${p}">0.0% → 0.0 t</span>
+                </div>
+                <input type="range" min="0" max="100" step="0.5" value="${st.shares[p] ?? 0}"
+                    id="sim_range_${lineId}_${p}"
+                    class="sim-range range-${p}"
+                    oninput="onSimSliderInput('${lineId}', '${p}', this.value)">
+            </div>
+        `).join('');
+
+        drawer.innerHTML = `
+            <div class="sim-mode-bar">
+                <button type="button" class="sim-mode-btn ${st.mode === 'time' ? 'active' : ''}" onclick="setSimMode('${lineId}', 'time')">% of Time</button>
+                <button type="button" class="sim-mode-btn ${st.mode === 'mix' ? 'active' : ''}" onclick="setSimMode('${lineId}', 'mix')">% of Output Mix</button>
+            </div>
+            ${totalControlHtml}
+            <div class="sim-sliders-list">${slidersHtml}</div>
+            <div id="sim_error_${lineId}" class="sim-error-msg hidden"></div>
+            <div id="sim_compare_${lineId}" class="sim-compare-box"></div>
+            <div class="sim-actions">
+                <button type="button" id="sim_apply_${lineId}" class="sim-apply-btn" onclick="applySimulatorToLine('${lineId}')">Apply to ${LINE_LABELS[lineId]}</button>
+                <button type="button" class="sim-cancel-btn" onclick="toggleLineSimulator('${lineId}')">Close</button>
+            </div>
+        `;
+
+        patchSimulatorPreview(lineId);
+    }
+
+    function patchSimulatorPreview(lineId) {
+        const st = simUiState[lineId];
+        if (!st || !st.open) return;
+
+        const sim = simulateLineShares(appState, lineId, st);
+        const curLine = sim.currentResult.lines[lineId];
+        const simLine = sim.simResult.lines[lineId];
+        const curOpOt = sim.currentResult.plant.operatorExtraClockHours;
+        const simOpOt = sim.simResult.plant.operatorExtraClockHours;
+
+        if (st.mode === 'mix' && st.useMaxFit) {
+            const totalInput = document.getElementById(`sim_total_${lineId}`);
+            if (totalInput) totalInput.value = sim.maxMixTons.toFixed(1);
+        }
+
+        Object.keys(st.shares).forEach(p => {
+            const lbl = document.getElementById(`sim_lbl_${lineId}_${p}`);
+            const tons = sim.simulatedTargets[p] ?? 0;
+            if (lbl) lbl.textContent = `${st.shares[p].toFixed(1)}% → ${tons.toFixed(1)} t`;
+        });
+
+        const errEl = document.getElementById(`sim_error_${lineId}`);
+        const applyBtn = document.getElementById(`sim_apply_${lineId}`);
+        if (errEl) {
+            if (sim.simError) {
+                errEl.textContent = sim.simError;
+                errEl.classList.remove('hidden');
+            } else {
+                errEl.textContent = '';
+                errEl.classList.add('hidden');
+            }
+        }
+        if (applyBtn) {
+            applyBtn.disabled = Boolean(sim.simError);
+            applyBtn.style.opacity = sim.simError ? '0.5' : '1';
+        }
+
+        const compareEl = document.getElementById(`sim_compare_${lineId}`);
+        if (!compareEl) return;
+
+        const delDelta = simLine.producedOnLineTons - curLine.producedOnLineTons;
+        const delCls = delDelta > 0.05 ? 'sim-delta-good' : (delDelta < -0.05 ? 'sim-delta-warn' : '');
+        const delSign = delDelta > 0.05 ? '+' : '';
+
+        const otDelta = simLine.extraClockHours - curLine.extraClockHours;
+        const otCls = simLine.impossible ? 'sim-delta-bad' : (otDelta > 0.05 ? 'sim-delta-warn' : (otDelta < -0.05 ? 'sim-delta-good' : ''));
+        const opDelta = simOpOt - curOpOt;
+        const opCls = sim.simResult.plant.hasImpossibleLine ? 'sim-delta-bad' : (opDelta > 0.05 ? 'sim-delta-warn' : (opDelta < -0.05 ? 'sim-delta-good' : ''));
+
+        compareEl.innerHTML = `
+            <div class="sim-compare-row">
+                <span class="sim-compare-label">Deliverable (5/7)</span>
+                <span class="sim-compare-vals">${curLine.producedOnLineTons.toFixed(1)} → <span class="${delCls}">${simLine.producedOnLineTons.toFixed(1)} t (${delSign}${delDelta.toFixed(1)})</span></span>
+            </div>
+            <div class="sim-compare-row">
+                <span class="sim-compare-label">Line Extra Shift</span>
+                <span class="sim-compare-vals">${curLine.extraClockHours.toFixed(1)} → <span class="${otCls}">+${simLine.extraClockHours.toFixed(1)} h${simLine.impossible ? ' (>168!)' : ''}</span></span>
+            </div>
+            <div class="sim-compare-row">
+                <span class="sim-compare-label">Operator OT (Plant)</span>
+                <span class="sim-compare-vals">${curOpOt.toFixed(1)} → <span class="${opCls}">+${simOpOt.toFixed(1)} h</span></span>
+            </div>
+        `;
     }
 
     window.addEventListener('DOMContentLoaded', () => {
