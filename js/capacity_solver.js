@@ -31,6 +31,7 @@ let assignedYAxis = null;
 let assignedZSliders = []; 
 
 let simulationChartInstance = null;
+let isInitializing = true;
 
 // Bootstrapping Engine Initialization Hooks
 window.addEventListener('DOMContentLoaded', () => {
@@ -51,24 +52,26 @@ window.addEventListener('DOMContentLoaded', () => {
     syncScorecardUIDisplays();
     initChartArchitecture();
     
-    // Wipe any cached bindings forcefully
+    // Wipe any cached bindings without overwriting persisted scenario state
     clearAllChartAxes(); 
     resetAllOverrides();
 
-    // INJECTION: Load saved scenario state on boot
+    // Load saved scenario state on boot before enabling automatic saves
     loadScenarioState();
+    isInitializing = false;
 });
 
 // Toggle Accordion Panel Logic
 function toggleAccordion(id) {
     const el = document.getElementById(id);
     const icon = document.getElementById(id + '_toggle_icon');
+    if (!el) return;
     if (el.classList.contains('hidden')) {
         el.classList.remove('hidden');
-        icon.style.transform = 'rotate(90deg)';
+        if (icon) icon.style.transform = 'rotate(90deg)';
     } else {
         el.classList.add('hidden');
-        icon.style.transform = 'rotate(0deg)';
+        if (icon) icon.style.transform = 'rotate(0deg)';
     }
 }
 
@@ -744,6 +747,8 @@ function extractActiveRealityDisplayVal(metricKey) {
     if (metricKey === 'combined_active_tonnage') return activeRealities.plant.active_total;
     if (metricKey === 'line1_total_out') return activeRealities.l1.total_tonnage;
     if (metricKey === 'line2_total_out') return activeRealities.l2.total_tonnage;
+    if (metricKey === 'l1_gross_hrs') return activeRealities.l1.gross;
+    if (metricKey === 'l2_gross_hrs') return activeRealities.l2.gross;
 
     // Deconstruct parts targeting standard inner structures elements patterns
     let parts = metricKey.split('_');
@@ -986,13 +991,13 @@ function initChartArchitecture() {
             scales: {
                 x: {
                     type: 'linear',
-                    grid: { color: '#334155/30', borderColor: '#475569' },
+                    grid: { color: 'rgba(51, 65, 85, 0.3)', borderColor: '#475569' },
                     ticks: { color: '#94a3b8', font: { family: 'monospace', size: 10 } },
                     title: { display: true, text: 'X Axis Variable', color: '#cbd5e1', font: { size: 11, weight: 'bold' } }
                 },
                 y: {
                     type: 'linear',
-                    grid: { color: '#334155/30', borderColor: '#475569' },
+                    grid: { color: 'rgba(51, 65, 85, 0.3)', borderColor: '#475569' },
                     ticks: { color: '#94a3b8', font: { family: 'monospace', size: 10 } },
                     title: { display: true, text: 'Y Axis Metric', color: '#cbd5e1', font: { size: 11, weight: 'bold' } },
                     min: 0 // Defensive standard boundary clamping mapping rule default state
@@ -1083,6 +1088,8 @@ function queryVirtualOutputsMetricsRealityValue(metricKey, virtualOutputsSnapsho
     if (metricKey === 'combined_active_tonnage') return virtualOutputsSnapshotRecord.plant.active_total;
     if (metricKey === 'line1_total_out') return virtualOutputsSnapshotRecord.l1.total_tonnage;
     if (metricKey === 'line2_total_out') return virtualOutputsSnapshotRecord.l2.total_tonnage;
+    if (metricKey === 'l1_gross_hrs') return virtualOutputsSnapshotRecord.l1.gross;
+    if (metricKey === 'l2_gross_hrs') return virtualOutputsSnapshotRecord.l2.gross;
 
     let parts = metricKey.split('_');
     if (parts.length === 2) {
@@ -1123,6 +1130,7 @@ function captureCurrentState() {
 }
 
 function saveScenarioState() {
+    if (isInitializing) return;
     const state = captureCurrentState();
     const encodedState = btoa(JSON.stringify(state)); // Base64 encode for safety
     

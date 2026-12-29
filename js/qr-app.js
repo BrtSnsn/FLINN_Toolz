@@ -163,20 +163,20 @@ document.addEventListener('DOMContentLoaded', () => {
             card.innerHTML = `
                 <div class="qr-block">
                     <div class="qr-title">Article</div>
-                    <div class="qr-value" ${group.color ? `style="color: ${group.color};"` : ''}>${group.article}</div>
-                    <canvas class="qr-canvas-art"></canvas>
+                    <div class="qr-value" ${group.color ? `style="color: ${group.color};"` : ''}>${escapeHtml(group.article)}</div>
+                    <canvas class="qr-canvas qr-canvas-art"></canvas>
                     <div class="payload-helper">${formatHelper(artPayload)}</div>
                 </div>
                 <div class="qr-block">
                     <div class="qr-title">Quantity</div>
                     <div class="qr-value" ${group.color ? `style="color: ${group.color};"` : ''}>${group.qty}</div>
-                    <canvas class="qr-canvas-qty"></canvas>
+                    <canvas class="qr-canvas qr-canvas-qty"></canvas>
                     <div class="payload-helper">${formatHelper(qtyPayload)}</div>
                 </div>
                 <div class="qr-block">
                     <div class="qr-title">Production Date</div>
-                    <div class="qr-value">${selectedDateStr}</div>
-                    <canvas class="qr-canvas-date"></canvas>
+                    <div class="qr-value">${escapeHtml(selectedDateStr)}</div>
+                    <canvas class="qr-canvas qr-canvas-date"></canvas>
                     <div class="payload-helper">${formatHelper(selectedDatePayload)}</div>
                 </div>
                 <div class="card-actions">
