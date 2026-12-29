@@ -247,8 +247,8 @@
                                     <span class="product-name">${PRODUCT_LABELS[p]}</span>
                                     <span class="product-rate-pill" id="rate_pill_${l}_${p}">${Number(prod.rate || 0).toFixed(1)} t/h</span>
                                 </div>
-                                <label class="rank-wrap">
-                                    <span>Rank</span>
+                                <label class="rank-wrap" title="Priority: 1 is protected longest, 3 is cut first when short on capacity">
+                                    <span>Priority</span>
                                     <select id="rank_${l}_${p}" class="solver-select rank-select" onchange="onRankChange('${l}', '${p}', this.value)">
                                         <option value="1" ${prod.rank === 1 ? 'selected' : ''}>1</option>
                                         <option value="2" ${prod.rank === 2 ? 'selected' : ''}>2</option>
