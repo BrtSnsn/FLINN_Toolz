@@ -1,1171 +1,919 @@
-// Core Registry Variable State Storage Architecture
-const productsList = ['pregel', 'grof', 'htf'];
-const prettyLabels = {
-    'l1_gross_hrs': 'L1 Gross Hours', 'l1_ooe': 'L1 OOE (%)', 'l1_au': 'L1 Asset Util (%)',
-    'l2_gross_hrs': 'L2 Gross Hours', 'l2_ooe': 'L2 OOE (%)', 'l2_au': 'L2 Asset Util (%)',
-    'line1_total_out': 'L1 Total Tonnage', 'line2_total_out': 'L2 Total Tonnage',
-    'combined_active_tonnage': 'Plant Total Output',
-    'l1_pregel_speed': 'L1 Pregel Rate', 'l1_pregel_time': 'L1 Pregel % Time', 'l1_pregel_output': 'L1 Pregel % Output', 'l1_pregel_mass': 'L1 Pregel Mass', 'l1_pregel_delta': 'L1 Pregel Vol Delta',
-    'l1_grof_speed': 'L1 Grof Rate', 'l1_grof_time': 'L1 Grof % Time', 'l1_grof_output': 'L1 Grof % Output', 'l1_grof_mass': 'L1 Grof Mass', 'l1_grof_delta': 'L1 Grof Vol Delta',
-    'l1_htf_speed': 'L1 HTF Rate', 'l1_htf_time': 'L1 HTF % Time', 'l1_htf_output': 'L1 HTF % Output', 'l1_htf_mass': 'L1 HTF Mass', 'l1_htf_delta': 'L1 HTF Vol Delta',
-    'l2_pregel_speed': 'L2 Pregel Rate', 'l2_pregel_time': 'L2 Pregel % Time', 'l2_pregel_output': 'L2 Pregel % Output', 'l2_pregel_mass': 'L2 Pregel Mass', 'l2_pregel_delta': 'L2 Pregel Vol Delta',
-    'l2_grof_speed': 'L2 Grof Rate', 'l2_grof_time': 'L2 Grof % Time', 'l2_grof_output': 'L2 Grof % Output', 'l2_grof_mass': 'L2 Grof Mass', 'l2_grof_delta': 'L2 Grof Vol Delta',
-    'l2_htf_speed': 'L2 HTF Rate', 'l2_htf_time': 'L2 HTF % Time', 'l2_htf_output': 'L2 HTF % Output', 'l2_htf_mass': 'L2 HTF Mass', 'l2_htf_delta': 'L2 HTF Vol Delta'
-};
+// Thin UI Controller for Weekly Capacity Planner (v2)
+// All calculation logic lives in js/solver_engine.js (window.SolverEngine).
 
-let currentEngineMode = 'A'; // Mode A: Cap & Curtail, Mode B: Required Extra Hours
-let systemHasConflict = false;
+(function () {
+    'use strict';
 
-// Baseline Definitions Mapping structure matching Section 3 Scorecard Registry
-let scorecardDefaults = {
-    l1: { gross: 112.0, ooe: 80.9, au: 100.0, rates: { pregel: 0.5, grof: 1.8, htf: 1.8 }, demand: { pregel: 19.2, grof: 56.3, htf: 36.7 } },
-    l2: { gross: 112.0, ooe: 80.9, au: 100.0, rates: { pregel: 0.5, grof: 1.8, htf: 1.8 }, demand: { pregel: 0.0, grof: 0.0, htf: 157.7 } }
-};
+    const {
+        SCHEMA_VERSION,
+        LINES,
+        LINE_LABELS,
+        PRODUCTS,
+        PRODUCT_LABELS,
+        createDefaultState,
+        cloneState,
+        solvePlant,
+        rebalanceShares,
+        deriveSharesFromLine,
+        simulateLineShares
+    } = window.SolverEngine;
 
-// Active State calculations output storage architecture
-let activeRealities = { l1: {}, l2: {}, plant: {} };
+    const STORAGE_KEY = 'flinn_capacity_planner_v2';
 
-// Analytical Docks tracking state mapping keys
-let assignedXAxis = null; 
-let assignedYAxis = null; 
-let assignedZSliders = []; 
-
-let simulationChartInstance = null;
-
-// Bootstrapping Engine Initialization Hooks
-window.addEventListener('DOMContentLoaded', () => {
-    // Force browser cache clearance for interactive UI elements to enforce clean default state
-    document.querySelectorAll('input[type="number"]').forEach(input => {
-        if (input.id.startsWith('override_')) {
-            input.value = '';
-        }
-    });
-    const sharedOperatorCheckbox = document.getElementById('shared_operator_toggle');
-    if (sharedOperatorCheckbox) {
-        sharedOperatorCheckbox.checked = false;
-    }
-
-    // Build architecture blocks natively
-    renderDynamicProductRows('l1');
-    renderDynamicProductRows('l2');
-    syncScorecardUIDisplays();
-    initChartArchitecture();
-    
-    // Wipe any cached bindings forcefully
-    clearAllChartAxes(); 
-    resetAllOverrides();
-
-    // INJECTION: Load saved scenario state on boot
-    loadScenarioState();
-});
-
-// Toggle Accordion Panel Logic
-function toggleAccordion(id) {
-    const el = document.getElementById(id);
-    const icon = document.getElementById(id + '_toggle_icon');
-    if (el.classList.contains('hidden')) {
-        el.classList.remove('hidden');
-        icon.style.transform = 'rotate(90deg)';
-    } else {
-        el.classList.add('hidden');
-        icon.style.transform = 'rotate(0deg)';
-    }
-}
-
-// Toggle visual engine switches
-function toggleEngineMode() {
-    currentEngineMode = (currentEngineMode === 'A') ? 'B' : 'A';
-    const labelA = document.getElementById('modeA_label');
-    const labelB = document.getElementById('modeB_label');
-    if (currentEngineMode === 'A') {
-        labelA.className = "text-xs font-bold px-3 py-1.5 rounded-full transition-all duration-200 text-white bg-orange-600";
-        labelB.className = "text-xs font-bold px-3 py-1.5 rounded-full transition-all duration-200 text-slate-400";
-    } else {
-        labelA.className = "text-xs font-bold px-3 py-1.5 rounded-full transition-all duration-200 text-slate-400";
-        labelB.className = "text-xs font-bold px-3 py-1.5 rounded-full transition-all duration-200 text-white bg-blue-600";
-    }
-    runSolverPipeline();
-}
-
-// Programmatic execution pipeline to sync corporate baselines inputs back to calculations tracker
-function updateScorecardBaselines() {
-    // Line 1 Readings
-    scorecardDefaults.l1.gross = parseFloat(document.getElementById('sc_l1_gross').value) || 0;
-    scorecardDefaults.l1.ooe = parseFloat(document.getElementById('sc_l1_ooe').value) || 0;
-    scorecardDefaults.l1.au = parseFloat(document.getElementById('sc_l1_au').value) || 0;
-    scorecardDefaults.l1.rates.pregel = parseFloat(document.getElementById('sc_l1_rate_pregel').value) || 0;
-    scorecardDefaults.l1.rates.grof = parseFloat(document.getElementById('sc_l1_rate_grof').value) || 0;
-    scorecardDefaults.l1.rates.htf = parseFloat(document.getElementById('sc_l1_rate_htf').value) || 0;
-    scorecardDefaults.l1.demand.pregel = parseFloat(document.getElementById('sc_l1_demand_pregel').value) || 0;
-    scorecardDefaults.l1.demand.grof = parseFloat(document.getElementById('sc_l1_demand_grof').value) || 0;
-    scorecardDefaults.l1.demand.htf = parseFloat(document.getElementById('sc_l1_demand_htf').value) || 0;
-
-    // Line 2 Readings
-    scorecardDefaults.l2.gross = parseFloat(document.getElementById('sc_l2_gross').value) || 0;
-    scorecardDefaults.l2.ooe = parseFloat(document.getElementById('sc_l2_ooe').value) || 0;
-    scorecardDefaults.l2.au = parseFloat(document.getElementById('sc_l2_au').value) || 0;
-    scorecardDefaults.l2.rates.pregel = parseFloat(document.getElementById('sc_l2_rate_pregel').value) || 0;
-    scorecardDefaults.l2.rates.grof = parseFloat(document.getElementById('sc_l2_rate_grof').value) || 0;
-    scorecardDefaults.l2.rates.htf = parseFloat(document.getElementById('sc_l2_rate_htf').value) || 0;
-    scorecardDefaults.l2.demand.pregel = parseFloat(document.getElementById('sc_l2_demand_pregel').value) || 0;
-    scorecardDefaults.l2.demand.grof = parseFloat(document.getElementById('sc_l2_demand_grof').value) || 0;
-    scorecardDefaults.l2.demand.htf = parseFloat(document.getElementById('sc_l2_demand_htf').value) || 0;
-
-    syncScorecardUIDisplays();
-    runSolverPipeline();
-}
-
-function syncScorecardUIDisplays() {
-    // Pull structures into individual elements inside layout
-    const lines = ['l1', 'l2'];
-    lines.forEach(l => {
-        const data = scorecardDefaults[l];
-        document.getElementById(`baseline_${l}_gross_hrs`).value = data.gross.toFixed(2);
-        document.getElementById(`baseline_${l}_ooe`).value = data.ooe.toFixed(1) + '%';
-        document.getElementById(`baseline_${l}_au`).value = data.au.toFixed(1) + '%';
-
-        productsList.forEach(p => {
-            document.getElementById(`baseline_${l}_${p}_speed`).value = data.rates[p].toFixed(2);
-            
-            // Standard structural baseline assignments mapping
-            let totDemand = data.demand.pregel + data.demand.grof + data.demand.htf;
-            let pTime = (data.rates[p] > 0) ? (data.demand[p] / data.rates[p]) : 0;
-            let netHrs = data.gross * (data.ooe / 100) * (data.au / 100);
-            
-            let baselineTimePct = (netHrs > 0) ? (pTime / netHrs) * 100 : 0;
-            let baselineOutputPct = (totDemand > 0) ? (data.demand[p] / totDemand) * 100 : 0;
-
-            // Inject correctly generated proportional fallback calculations for UI fields 
-            document.getElementById(`baseline_${l}_${p}_time`).value = baselineTimePct.toFixed(2) + '%';
-            document.getElementById(`baseline_${l}_${p}_output`).value = baselineOutputPct.toFixed(2) + '%';
-            document.getElementById(`baseline_${l}_${p}_mass`).value = data.demand[p].toFixed(2);
-        });
-    });
-}
-
-// Dynamical injection loop mapping standard product panels to page view structures
-function renderDynamicProductRows(lineId) {
-    const container = document.getElementById(`${lineId}_products_container`);
-    container.innerHTML = ''; // Reset container frame completely
-
-    productsList.forEach((prod) => {
-        let defaultRank = (prod === 'pregel') ? 1 : (prod === 'grof' ? 2 : 3);
-        
-        const card = document.createElement('div');
-        card.className = "bg-slate-900 border border-slate-800 p-3 rounded-xl space-y-2 relative";
-        card.id = `panel_${lineId}_${prod}`;
-        
-        card.innerHTML = `
-            <div class="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                <span class="text-[11px] font-black tracking-wider text-slate-200 capitalize">${prod} Product Architecture</span>
-                <div class="flex items-center gap-1.5">
-                    <span class="text-[9px] font-bold text-slate-500 uppercase">Rank:</span>
-                    <select id="rank_${lineId}_${prod}" onchange="runSolverPipeline()" class="bg-slate-950 text-orange-400 border border-slate-800 rounded px-1 py-0.5 text-[10px] font-bold focus:outline-none focus:border-orange-500">
-                        <option value="1" ${defaultRank === 1 ? 'selected' : ''}>1</option>
-                        <option value="2" ${defaultRank === 2 ? 'selected' : ''}>2</option>
-                        <option value="3" ${defaultRank === 3 ? 'selected' : ''}>3</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="mt-2 mb-2">
-                <span class="block text-[9px] text-slate-500 uppercase tracking-widest font-black mb-1.5">⚙️ Global Machine Profile</span>
-                <div id="row_wrapper_${lineId}_${prod}_speed" class="flex items-center gap-1.5 text-xs pb-2 border-b border-slate-800/50">
-                    <div draggable="true" ondragstart="handleDragStart(event, '${lineId}_${prod}_speed')" class="w-5 h-6 flex items-center justify-center bg-slate-800 hover:bg-orange-600 rounded cursor-grab text-slate-500 hover:text-white font-mono text-[9px]">⋮⋮</div>
-                    <div class="w-24 text-[10px] font-medium text-slate-400 truncate">Speed (t/h)</div>
-                    <input type="number" step="0.1" id="override_${lineId}_${prod}_speed" oninput="handleOverrideInput(this)" autocomplete="off" class="w-0 min-w-0 flex-1 bg-slate-950 text-slate-100 border border-slate-800 rounded px-1 py-0.5 text-center font-mono text-[11px]" placeholder="--">
-                    <input type="text" id="baseline_${lineId}_${prod}_speed" disabled readonly class="w-0 min-w-0 flex-1 bg-slate-800 text-slate-500 border border-slate-700/40 rounded px-1 py-0.5 text-center font-mono text-[11px]">
-                    <input type="text" id="reality_${lineId}_${prod}_speed" disabled readonly class="w-0 min-w-0 flex-1 rounded px-1 py-0.5 text-center font-mono text-[11px] font-bold">
-                </div>
-            </div>
-
-            <div class="space-y-1.5 pt-1">
-                <span class="block text-[9px] text-slate-500 uppercase tracking-widest font-black mb-1.5">🔒 Scenario Restrictors</span>
-                
-                <div id="row_wrapper_${lineId}_${prod}_time" class="flex items-center gap-1.5 text-xs transition-all duration-200 border-l-4 border-transparent pl-1">
-                    <div draggable="true" ondragstart="handleDragStart(event, '${lineId}_${prod}_time')" class="w-5 h-6 flex items-center justify-center bg-slate-800 hover:bg-orange-600 rounded cursor-grab text-slate-500 hover:text-white font-mono text-[9px]">⋮⋮</div>
-                    <div class="w-24 flex flex-col justify-center">
-                        <span class="text-[10px] font-medium text-slate-400 truncate">% Weekly Time</span>
-                        <span id="tag_${lineId}_${prod}_time" class="text-[8px] font-bold text-orange-500 leading-none hidden">[🔶 Active Restrictor]</span>
-                    </div>
-                    <input type="number" step="0.1" id="override_${lineId}_${prod}_time" oninput="handleOverrideInput(this)" autocomplete="off" class="w-0 min-w-0 flex-1 bg-slate-950 text-slate-100 border border-slate-800 rounded px-1 py-0.5 text-center font-mono text-[11px] placeholder:text-[8px] placeholder:italic placeholder:font-sans placeholder:text-slate-500" placeholder="proportional fallback...">
-                    <input type="text" id="baseline_${lineId}_${prod}_time" disabled readonly class="w-0 min-w-0 flex-1 bg-slate-800 text-slate-500 border border-slate-700/40 rounded px-1 py-0.5 text-center font-mono text-[11px]">
-                    <input type="text" id="reality_${lineId}_${prod}_time" disabled readonly class="w-0 min-w-0 flex-1 rounded px-1 py-0.5 text-center font-mono text-[11px] font-bold">
-                </div>
-
-                <div id="row_wrapper_${lineId}_${prod}_output" class="flex items-center gap-1.5 text-xs transition-all duration-200 border-l-4 border-transparent pl-1">
-                    <div draggable="true" ondragstart="handleDragStart(event, '${lineId}_${prod}_output')" class="w-5 h-6 flex items-center justify-center bg-slate-800 hover:bg-orange-600 rounded cursor-grab text-slate-500 hover:text-white font-mono text-[9px]">⋮⋮</div>
-                    <div class="w-24 flex flex-col justify-center">
-                        <span class="text-[10px] font-medium text-slate-400 truncate">% Tot Output</span>
-                        <span id="tag_${lineId}_${prod}_output" class="text-[8px] font-bold text-orange-500 leading-none hidden">[🔶 Active Restrictor]</span>
-                    </div>
-                    <input type="number" step="0.1" id="override_${lineId}_${prod}_output" oninput="handleOverrideInput(this)" autocomplete="off" class="w-0 min-w-0 flex-1 bg-slate-950 text-slate-100 border border-slate-800 rounded px-1 py-0.5 text-center font-mono text-[11px] placeholder:text-[8px] placeholder:italic placeholder:font-sans placeholder:text-slate-500" placeholder="derived from mass...">
-                    <input type="text" id="baseline_${lineId}_${prod}_output" disabled readonly class="w-0 min-w-0 flex-1 bg-slate-800 text-slate-500 border border-slate-700/40 rounded px-1 py-0.5 text-center font-mono text-[11px]">
-                    <input type="text" id="reality_${lineId}_${prod}_output" disabled readonly class="w-0 min-w-0 flex-1 rounded px-1 py-0.5 text-center font-mono text-[11px] font-bold">
-                </div>
-
-                <div id="row_wrapper_${lineId}_${prod}_mass" class="flex items-center gap-1.5 text-xs transition-all duration-200 border-l-4 border-orange-500 pl-1">
-                    <div draggable="true" ondragstart="handleDragStart(event, '${lineId}_${prod}_mass')" class="w-5 h-6 flex items-center justify-center bg-slate-800 hover:bg-orange-600 rounded cursor-grab text-slate-400 hover:text-white font-mono text-[9px]">⋮⋮</div>
-                    <div class="w-24 flex flex-col justify-center">
-                        <span class="text-[10px] font-extrabold text-slate-300 truncate">Max Amount (t)</span>
-                        <span id="tag_${lineId}_${prod}_mass" class="text-[8px] font-bold text-orange-500 leading-none">[🎯 Leading Target]</span>
-                    </div>
-                    <input type="number" step="0.1" id="override_${lineId}_${prod}_mass" oninput="handleOverrideInput(this)" autocomplete="off" class="w-0 min-w-0 flex-1 bg-slate-950 text-slate-100 border border-slate-800 rounded px-1 py-0.5 text-center font-mono text-[11px] placeholder:text-[8px] placeholder:italic placeholder:font-sans placeholder:text-slate-500" placeholder="Default Master Target">
-                    <input type="text" id="baseline_${lineId}_${prod}_mass" disabled readonly class="w-0 min-w-0 flex-1 bg-slate-800 text-slate-500 border border-slate-700/40 rounded px-1 py-0.5 text-center font-mono text-[11px]">
-                    <input type="text" id="reality_${lineId}_${prod}_mass" disabled readonly class="w-0 min-w-0 flex-1 rounded px-1 py-0.5 text-center font-mono text-[11px] font-bold">
-                    
-                    <div id="badge_${lineId}_${prod}_delta" draggable="true" ondragstart="handleDragStart(event, '${lineId}_${prod}_delta')" class="cursor-grab select-none">0.00</div>
-                </div>
-            </div>
-        `;
-        container.appendChild(card);
-    });
-}
-
-// Track user forced overrides styling inputs and cascade calculations trigger execution path
-function handleOverrideInput(inputElement) {
-    const activeClasses = ['bg-gray-100', 'text-slate-900', 'border-orange-500', 'font-bold'];
-    const emptyClasses = ['bg-slate-950', 'text-slate-100', 'border-slate-800'];
-    
-    if (inputElement.value !== '') {
-        inputElement.classList.remove(...emptyClasses);
-        inputElement.classList.add(...activeClasses);
-    } else {
-        inputElement.classList.remove(...activeClasses);
-        inputElement.classList.add(...emptyClasses);
-    }
-    
-    // Sync up slider components values if this parameter is wired up inside Z Docks
-    const matchingSlider = document.getElementById(`slider_control_${inputElement.id.replace('override_', '')}`);
-    if (matchingSlider) {
-        matchingSlider.value = parseFloat(inputElement.value) || 0;
-    }
-
-    runSolverPipeline();
-}
-
-// Global master reset cleaner layout function
-function resetAllOverrides() {
-    const inputBoxes = document.querySelectorAll('input[id^="override_"]');
-    const activeClasses = ['bg-gray-100', 'text-slate-900', 'border-orange-500', 'font-bold'];
-    const emptyClasses = ['bg-slate-950', 'text-slate-100', 'border-slate-800'];
-
-    inputBoxes.forEach(box => {
-        box.value = '';
-        box.classList.remove(...activeClasses);
-        box.classList.add(...emptyClasses);
-    });
-    
-    // Re-sync slider values inside tracker frames
-    assignedZSliders.forEach(z => {
-        const slider = document.getElementById(`slider_control_${z.key}`);
-        if (slider) slider.value = 0;
-    });
-
-    document.getElementById('global_alert_banner').classList.add('hidden');
-    systemHasConflict = false;
-    runSolverPipeline();
-}
-
-// Helper calculation accuracy precision tools avoiding floating point micro errors
-function precisionRound(numericValue) {
-    return Math.round((numericValue + Number.EPSILON) * 10000) / 10000;
-}
-
-// Multi-variable conflict verification logic gate tracking Section 5-C constraints
-function verifyProductAntiConflictConstraints(line, prod, stateSource) {
-    let activeOverridesCount = 0;
-    if (stateSource(`override_${line}_${prod}_time`) !== null) activeOverridesCount++;
-    if (stateSource(`override_${line}_${prod}_output`) !== null) activeOverridesCount++;
-    if (stateSource(`override_${line}_${prod}_mass`) !== null) activeOverridesCount++;
-    return activeOverridesCount > 1;
-}
-
-// THE CORE MATHEMATICAL INTERACTIVE SOLVER CASCADE (Supports Virtual Testing Sweep Runs)
-function executeCapacitySolverLogic(virtualOverrideMap = null) {
-    let conflictDetected = false;
-
-    // Direct mapping tracking source redirecting requests cleanly during background range sweep sweeps
-    const fetchVal = (elementId) => {
-        if (virtualOverrideMap && virtualOverrideMap.hasOwnProperty(elementId)) {
-            return virtualOverrideMap[elementId];
-        }
-        const el = document.getElementById(elementId);
-        if (!el) return null;
-        if (el.value === '') return null;
-        return parseFloat(el.value);
+    let appState = createDefaultState();
+    let undoSnapshot = null;
+    // Ephemeral per-line What-If simulator state (never saved until user clicks Apply)
+    const simUiState = {
+        l1: null,
+        l2: null,
+        l3: null
     };
 
-    let localOutputs = { l1: {}, l2: {}, plant: {} };
-    const lines = ['l1', 'l2'];
-
-    // Loop parameters calculations matrix for both processing channels
-    for (let l of lines) {
-        let sc = scorecardDefaults[l];
-        
-        // Read capacities variables with fallbacks matching specifications
-        let gross = fetchVal(`override_${l}_gross_hrs`) !== null ? fetchVal(`override_${l}_gross_hrs`) : sc.gross;
-        let ooe = fetchVal(`override_${l}_ooe`) !== null ? fetchVal(`override_${l}_ooe`) : sc.ooe;
-        let auBase = fetchVal(`override_${l}_au`) !== null ? fetchVal(`override_${l}_au`) : sc.au;
-
-        localOutputs[l].gross = gross;
-        localOutputs[l].ooe = ooe;
-        localOutputs[l].au_baseline = auBase;
-        localOutputs[l].products = {};
-
-        // Product blocks structure iteration mapping parameters completely
-        for (let p of productsList) {
-            if (verifyProductAntiConflictConstraints(l, p, fetchVal)) {
-                conflictDetected = true;
-            }
-            let rate = fetchVal(`override_${l}_${p}_speed`) !== null ? fetchVal(`override_${l}_${p}_speed`) : sc.rates[p];
-            localOutputs[l].products[p] = {
-                speed: rate,
-                demand: sc.demand[p],
-                rank: parseInt(document.getElementById(`rank_${l}_${p}`)?.value || '1'),
-                overrideTime: fetchVal(`override_${l}_${p}_time`),
-                overrideOutput: fetchVal(`override_${l}_${p}_output`),
-                overrideMass: fetchVal(`override_${l}_${p}_mass`),
-                calculatedMass: 0,
-                calculatedTimePct: 0,
-                calculatedOutputPct: 0,
-                status: 'green'
-            };
-        }
-
-        // Diverge loop calculations routing logic according to selected operations switch
-        if (currentEngineMode === 'A') {
-            // MODE A CAP & CURTAIL LOGIC ENGINE RUNTIME CASCADE
-            let netHoursPool = precisionRound(gross * (ooe / 100) * (auBase / 100));
-            let originalNetHoursPool = netHoursPool;
-            let consumedHours = 0;
-
-            // Rank ordering sorting algorithm iteration tracking priorities layers
-            let sortedProds = Object.keys(localOutputs[l].products).map(k => ({key: k, ...localOutputs[l].products[k]}));
-            sortedProds.sort((a, b) => a.rank - b.rank);
-
-            // Step 1: Execute fixed specified user overrides constraints anchors directly
-            sortedProds.forEach(pObj => {
-                let p = pObj.key;
-                let item = localOutputs[l].products[p];
-                
-                if (item.overrideMass !== null) {
-                    let reqHrs = item.speed > 0 ? (item.overrideMass / item.speed) : 0;
-                    let activeHrs = Math.max(0, Math.min(netHoursPool, reqHrs));
-                    item.calculatedMass = precisionRound(activeHrs * item.speed);
-                    item.calculatedTimePct = originalNetHoursPool > 0 ? precisionRound((activeHrs / originalNetHoursPool) * 100) : 0;
-                    netHoursPool = precisionRound(netHoursPool - activeHrs);
-                    consumedHours += activeHrs;
-                    if (activeHrs < reqHrs) item.status = 'amber';
-                } else if (item.overrideTime !== null) {
-                    let activeHrs = Math.max(0, Math.min(netHoursPool, originalNetHoursPool * (item.overrideTime / 100)));
-                    item.calculatedMass = precisionRound(activeHrs * item.speed);
-                    item.calculatedTimePct = originalNetHoursPool > 0 ? precisionRound((activeHrs / originalNetHoursPool) * 100) : 0;
-                    netHoursPool = precisionRound(netHoursPool - activeHrs);
-                    consumedHours += activeHrs;
-                }
-            });
-
-            // Step 2: Proportional allocations tracking for components lacking forced constraints anchors
-            let remainingUnassignedProds = sortedProds.filter(p => p.overrideMass === null && p.overrideTime === null);
-            
-            // Sum demands requirements to calibrate fallback balance accurately
-            let totalFallbackDemandWeight = 0;
-            remainingUnassignedProds.forEach(p => { totalFallbackDemandWeight += p.demand; });
-
-            // Section 9-B Target Saturation Evaluation Gate
-            let hoursNeededForRemaining = 0;
-            remainingUnassignedProds.forEach(p => {
-                hoursNeededForRemaining += p.speed > 0 ? (p.demand / p.speed) : 0;
-            });
-
-            remainingUnassignedProds.forEach(pObj => {
-                let p = pObj.key;
-                let item = localOutputs[l].products[p];
-                
-                if (netHoursPool <= 0) {
-                    item.calculatedMass = 0;
-                    item.calculatedTimePct = 0;
-                    item.status = 'amber';
-                } else if (precisionRound(netHoursPool) >= precisionRound(hoursNeededForRemaining)) {
-                    // Target Saturation Rule: Satisfy demand cleanly without division truncation loss
-                    item.calculatedMass = item.demand;
-                    let reqHrs = item.speed > 0 ? (item.demand / item.speed) : 0;
-                    item.calculatedTimePct = originalNetHoursPool > 0 ? precisionRound((reqHrs / originalNetHoursPool) * 100) : 0;
-                    consumedHours += reqHrs;
-                } else {
-                    // Distribute remaining unallocated net hours proportionally by baseline demands
-                    let ratio = totalFallbackDemandWeight > 0 ? (item.demand / totalFallbackDemandWeight) : 0;
-                    let allocatedHrs = Math.max(0, Math.min(netHoursPool, netHoursPool * ratio));
-                    item.calculatedMass = precisionRound(allocatedHrs * item.speed);
-                    item.calculatedTimePct = originalNetHoursPool > 0 ? precisionRound((allocatedHrs / originalNetHoursPool) * 100) : 0;
-                    consumedHours += allocatedHrs;
-                    if (item.calculatedMass < item.demand) item.status = 'amber';
-                }
-            });
-
-            // Asset Utilization Drop & Idle capacity reduction tracking computation loop
-            let totalCapacityHoursPossible = precisionRound(gross * (ooe / 100));
-            let recalculateAU = totalCapacityHoursPossible > 0 ? precisionRound((consumedHours / totalCapacityHoursPossible) * 100) : 0;
-            
-            // Update active asset tracking values reactive states bounds check
-            if (recalculateAU < auBase && fetchVal(`override_${l}_au`) === null) {
-                localOutputs[l].au_active = recalculateAU;
-            } else {
-                localOutputs[l].au_active = auBase;
-            }
-
-            // Perform overall mass summation balance execution mapping percentages
-            let lineTotalTons = 0;
-            productsList.forEach(p => { lineTotalTons += localOutputs[l].products[p].calculatedMass; });
-            localOutputs[l].total_tonnage = precisionRound(lineTotalTons);
-
-            productsList.forEach(p => {
-                let item = localOutputs[l].products[p];
-                item.calculatedOutputPct = lineTotalTons > 0 ? precisionRound((item.calculatedMass / lineTotalTons) * 100) : 0;
-            });
-
-        } else {
-            // MODE B REQUIRED EXTRA HOURS SCHEDULING CALCULATION CASCADE
-            let totalRequiredNetHours = 0;
-
-            // Compile and analyze mandatory production demands rules framework
-            productsList.forEach(p => {
-                let item = localOutputs[l].products[p];
-                let targetMass = item.overrideMass !== null ? item.overrideMass : item.demand;
-                
-                if (item.overrideTime !== null) {
-                    // Meltdown Loop Protection Rule implementation block
-                    let baseNetAvailable = sc.gross * (sc.ooe / 100) * (sc.au / 100);
-                    let frozenHrs = baseNetAvailable * (item.overrideTime / 100);
-                    item.calculatedTimePct = item.overrideTime;
-                    item.calculatedMass = precisionRound(frozenHrs * item.speed);
-                    totalRequiredNetHours += frozenHrs;
-                } else {
-                    item.calculatedMass = targetMass;
-                    let neededHrs = item.speed > 0 ? (targetMass / item.speed) : 0;
-                    totalRequiredNetHours += neededHrs;
-                }
-            });
-
-            // Scale network parameters up to extract structural gross staffed hours
-            let reqGross = (ooe > 0 && auBase > 0) ? (totalRequiredNetHours / ((ooe / 100) * (auBase / 100))) : 0;
-            localOutputs[l].gross_required = precisionRound(reqGross);
-            localOutputs[l].au_active = auBase;
-
-            let lineTotalTons = 0;
-            productsList.forEach(p => { lineTotalTons += localOutputs[l].products[p].calculatedMass; });
-            localOutputs[l].total_tonnage = precisionRound(lineTotalTons);
-
-            // Map percentages relative frames safely across arrays
-            productsList.forEach(p => {
-                let item = localOutputs[l].products[p];
-                let activeHrs = item.speed > 0 ? (item.calculatedMass / item.speed) : 0;
-                let netPool = reqGross * (ooe / 100) * (auBase / 100);
-                
-                if (item.overrideTime === null) {
-                    item.calculatedTimePct = netPool > 0 ? precisionRound((activeHrs / netPool) * 100) : 0;
-                }
-                item.calculatedOutputPct = lineTotalTons > 0 ? precisionRound((item.calculatedMass / lineTotalTons) * 100) : 0;
-            });
-        }
+    // UTF-8 safe Base64 helpers
+    function encodeState(obj) {
+        const json = JSON.stringify(obj);
+        const bytes = new TextEncoder().encode(json);
+        let binary = '';
+        bytes.forEach(b => { binary += String.fromCharCode(b); });
+        return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     }
 
-    // Consolidate global macro summaries variables data architecture
-    let plantBaselineTotal = scorecardDefaults.l1.demand.pregel + scorecardDefaults.l1.demand.grof + scorecardDefaults.l1.demand.htf +
-                                scorecardDefaults.l2.demand.pregel + scorecardDefaults.l2.demand.grof + scorecardDefaults.l2.demand.htf;
-    let plantActiveTotal = localOutputs.l1.total_tonnage + localOutputs.l2.total_tonnage;
-
-    localOutputs.plant.baseline_total = precisionRound(plantBaselineTotal);
-    localOutputs.plant.active_total = precisionRound(plantActiveTotal);
-    localOutputs.plant.delta = precisionRound(plantActiveTotal - plantBaselineTotal);
-    localOutputs.conflict = conflictDetected;
-
-    return localOutputs;
-}
-
-// Execution pipeline executing mathematics engine updates and UI cell states refreshes
-function runSolverPipeline() {
-    // Process core math logic execution
-    const outputs = executeCapacitySolverLogic();
-    activeRealities = outputs; 
-    systemHasConflict = outputs.conflict;
-
-    // Handle UI Alert messaging triggers mapping
-    const alertBanner = document.getElementById('global_alert_banner');
-    if (systemHasConflict) {
-        alertBanner.classList.remove('hidden');
-    } else {
-        alertBanner.classList.add('hidden');
+    function decodeState(encoded) {
+        const padded = encoded.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((encoded.length + 3) % 4);
+        const binary = atob(padded);
+        const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+        const json = new TextDecoder().decode(bytes);
+        return JSON.parse(json);
     }
 
-    // Sync structural realities fields layout changes across display nodes
-    const lines = ['l1', 'l2'];
-    lines.forEach(l => {
-        // Update line headers blocks capacity inputs values text fields
-        updateFieldUI(`reality_${l}_gross_hrs`, activeRealities[l].gross, 'green');
-        updateFieldUI(`reality_${l}_ooe`, activeRealities[l].ooe, 'green', '%');
-        updateFieldUI(`reality_${l}_au`, activeRealities[l].au_active, 'green', '%');
-
-        let sc = scorecardDefaults[l];
-        let lineBaselineTotal = sc.demand.pregel + sc.demand.grof + sc.demand.htf;
-        document.getElementById(`summary_${l}_baseline`).innerText = lineBaselineTotal.toFixed(2);
-        document.getElementById(`summary_${l}_active`).innerText = activeRealities[l].total_tonnage.toFixed(2);
-        
-        let lineDelta = activeRealities[l].total_tonnage - lineBaselineTotal;
-        let deltaBox = document.getElementById(`summary_${l}_delta_box`);
-        let deltaText = document.getElementById(`summary_${l}_delta`);
-        deltaText.innerText = (lineDelta >= 0 ? '+' : '') + lineDelta.toFixed(2);
-        if (lineDelta < 0) {
-            deltaBox.className = "p-1.5 rounded border border-amber-800 bg-amber-950 text-amber-400";
-        } else {
-            deltaBox.className = "p-1.5 rounded border border-green-800 bg-green-950 text-green-400";
-        }
-
-        // Inner products records update loops
-        productsList.forEach(p => {
-            let item = activeRealities[l].products[p];
-            let statusColor = systemHasConflict ? 'red' : item.status;
-
-            updateFieldUI(`reality_${l}_${p}_speed`, item.speed, statusColor);
-            updateFieldUI(`reality_${l}_${p}_time`, item.calculatedTimePct, statusColor, '%');
-            updateFieldUI(`reality_${l}_${p}_output`, item.calculatedOutputPct, statusColor, '%');
-            updateFieldUI(`reality_${l}_${p}_mass`, item.calculatedMass, statusColor);
-
-            // Synchronize dynamic badge structures labels calculations
-            let vBadge = document.getElementById(`badge_${l}_${p}_delta`);
-            let variance = item.calculatedMass - item.demand;
-            vBadge.innerText = (variance >= 0 ? '+' : '') + variance.toFixed(2);
-            if (variance < 0) {
-                vBadge.className = "text-amber-400 bg-amber-950 px-1.5 rounded text-xs font-bold font-mono border border-amber-800 cursor-grab ml-1 shrink-0";
-            } else {
-                vBadge.className = "text-green-400 bg-green-950 px-1.5 rounded text-xs font-bold font-mono border border-green-800 cursor-grab ml-1 shrink-0";
-            }
-        });
-    });
-
-    // Trigger structural dynamic highlights updates for scenario restrictors anchor rows
-    updateProductUIAnchors();
-
-    // Refresh macro totals banners sections layout blocks text parameters
-    document.getElementById('global_summary_baseline').innerText = activeRealities.plant.baseline_total.toFixed(2) + ' tons';
-    document.getElementById('global_summary_active').innerText = activeRealities.plant.active_total.toFixed(2) + ' tons';
-    
-    let gDeltaBox = document.getElementById('global_summary_delta_box');
-    let gDeltaText = document.getElementById('global_summary_delta');
-    gDeltaText.innerText = (activeRealities.plant.delta >= 0 ? '+' : '') + activeRealities.plant.delta.toFixed(2) + ' tons';
-    if (activeRealities.plant.delta < 0) {
-        gDeltaBox.className = "p-3 rounded-lg border border-amber-800 bg-amber-950 text-amber-400 text-center flex flex-col justify-center";
-    } else {
-        gDeltaBox.className = "p-3 rounded-lg border border-green-800 bg-green-950 text-green-400 text-center flex flex-col justify-center";
+    function escapeHtml(text) {
+        return String(text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
     }
 
-    // Trigger Master Feedback HUD Refresh Operations Routine
-    refreshMasterHUDCard();
-    
-    // Loop updates across the predictive graph chart matrix structure canvas 
-    refreshChartVisualizationData();
+    function showNotice(message) {
+        const banner = document.getElementById('notice_banner');
+        const msg = document.getElementById('notice_message');
+        if (!banner || !msg) return;
+        msg.textContent = message;
+        banner.classList.remove('hidden');
+    }
 
-    // Refresh Monthly & Yearly Volume Projections Box
-    refreshProjections();
-
-    // INJECTION: Ensure every calculation run saves the state
-    saveScenarioState();
-}
-
-// Applies dynamic accent highlights and updates contextual placeholders based on active input states
-function updateProductUIAnchors() {
-    const lines = ['l1', 'l2'];
-    lines.forEach(l => {
-        productsList.forEach(p => {
-            const timeOverride = document.getElementById(`override_${l}_${p}_time`)?.value;
-            const outputOverride = document.getElementById(`override_${l}_${p}_output`)?.value;
-            const massOverrideInput = document.getElementById(`override_${l}_${p}_mass`);
-
-            const timeWrapper = document.getElementById(`row_wrapper_${l}_${p}_time`);
-            const outputWrapper = document.getElementById(`row_wrapper_${l}_${p}_output`);
-            const massWrapper = document.getElementById(`row_wrapper_${l}_${p}_mass`);
-
-            const timeTag = document.getElementById(`tag_${l}_${p}_time`);
-            const outputTag = document.getElementById(`tag_${l}_${p}_output`);
-            const massTag = document.getElementById(`tag_${l}_${p}_mass`);
-
-            if (!timeWrapper) return; // Structural check to avoid initialization errors
-
-            // Clean previous accent classes mapping
-            timeWrapper.classList.remove('border-orange-500');
-            timeWrapper.classList.add('border-transparent');
-            outputWrapper.classList.remove('border-orange-500');
-            outputWrapper.classList.add('border-transparent');
-            massWrapper.classList.remove('border-orange-500');
-            massWrapper.classList.add('border-transparent');
-            
-            timeTag.classList.add('hidden');
-            outputTag.classList.add('hidden');
-            massTag.classList.add('hidden');
-
-            if (timeOverride !== '' && timeOverride !== undefined) {
-                timeWrapper.classList.remove('border-transparent');
-                timeWrapper.classList.add('border-orange-500');
-                timeTag.classList.remove('hidden');
-                massOverrideInput.placeholder = "calculated outcome...";
-            } else if (outputOverride !== '' && outputOverride !== undefined) {
-                outputWrapper.classList.remove('border-transparent');
-                outputWrapper.classList.add('border-orange-500');
-                outputTag.classList.remove('hidden');
-                massOverrideInput.placeholder = "calculated outcome...";
-            } else {
-                massWrapper.classList.remove('border-transparent');
-                massWrapper.classList.add('border-orange-500');
-                massTag.classList.remove('hidden');
-                massOverrideInput.placeholder = "Default Master Target";
-            }
-        });
-    });
-}
-
-// Generates the Long-Term Volumetric Extrapolations based on active weekly reality
-function refreshProjections() {
-    const weeksInYear = 52;
-    const weeksInMonth = 52 / 12;
-
-    const getCombinedMass = (prod) => {
-        return (activeRealities.l1.products[prod]?.calculatedMass || 0) + 
-                (activeRealities.l2.products[prod]?.calculatedMass || 0);
+    window.dismissNotice = function () {
+        const banner = document.getElementById('notice_banner');
+        if (banner) banner.classList.add('hidden');
     };
 
-    const pregelWk = getCombinedMass('pregel');
-    const grofWk = getCombinedMass('grof');
-    const htfWk = getCombinedMass('htf');
-    const totalWk = activeRealities.plant.active_total || 0;
-
-    document.getElementById('proj_mo_pregel').innerText = (pregelWk * weeksInMonth).toFixed(2);
-    document.getElementById('proj_yr_pregel').innerText = (pregelWk * weeksInYear).toFixed(2);
-
-    document.getElementById('proj_mo_grof').innerText = (grofWk * weeksInMonth).toFixed(2);
-    document.getElementById('proj_yr_grof').innerText = (grofWk * weeksInYear).toFixed(2);
-
-    document.getElementById('proj_mo_htf').innerText = (htfWk * weeksInMonth).toFixed(2);
-    document.getElementById('proj_yr_htf').innerText = (htfWk * weeksInYear).toFixed(2);
-
-    document.getElementById('proj_mo_total').innerText = (totalWk * weeksInMonth).toFixed(2);
-    document.getElementById('proj_yr_total').innerText = (totalWk * weeksInYear).toFixed(2);
-}
-
-// Centralized utility mapping theme design properties on outputs input text structures
-function updateFieldUI(id, val, colorStatus, suffix = '') {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.value = val.toFixed(2) + suffix;
-
-    if (colorStatus === 'red') {
-        el.className = "w-0 min-w-0 flex-1 bg-red-900 text-red-100 border-red-600 rounded px-1 py-0.5 text-center font-mono text-[11px] font-bold";
-    } else if (colorStatus === 'amber') {
-        el.className = "w-0 min-w-0 flex-1 bg-amber-900 text-amber-100 border-amber-600 rounded px-1 py-0.5 text-center font-mono text-[11px] font-bold";
-    } else {
-        el.className = "w-0 min-w-0 flex-1 bg-green-900 text-green-100 border-green-600 rounded px-1 py-0.5 text-center font-mono text-[11px] font-bold";
-    }
-}
-
-// Pinned Master Feedback Card Layout Engine Logic Implementation Block
-function refreshMasterHUDCard() {
-    const card = document.getElementById('master_feedback_card');
-    const title = document.getElementById('feedback_title');
-    const metric = document.getElementById('feedback_metric');
-    const desc = document.getElementById('feedback_desc');
-
-    const sharedOperatorActive = document.getElementById('shared_operator_toggle').checked;
-
-    // Handle Global structural staffing constraints check
-    if (currentEngineMode === 'B') {
-        let l1_gross = activeRealities.l1.gross_required || 0;
-        let l2_gross = activeRealities.l2.gross_required || 0;
-        let combinedGrossRequired = l1_gross + l2_gross;
-
-        if (sharedOperatorActive && combinedGrossRequired > 168) {
-            card.className = "p-4 rounded-xl transition-all duration-300 text-center bg-red-950 border-red-500 text-red-100 font-extrabold shadow-lg animate-pulse";
-            title.innerText = "CRITICAL RESOURCE FAULT DETECTED";
-            metric.innerText = combinedGrossRequired.toFixed(2) + " HR DEMAND";
-            desc.innerText = "CRITICAL: 1-OPERATOR POOL EXCEEDS 168-HR PHYSICAL CEILING";
-            return;
-        } else if (!sharedOperatorActive && (l1_gross > 168 || l2_gross > 168)) {
-            let offendingLine = l1_gross > 168 ? "LINE 1" : "LINE 2";
-            card.className = "p-4 rounded-xl transition-all duration-300 text-center bg-red-950 border-red-500 text-red-100 font-extrabold shadow-lg animate-pulse";
-            title.innerText = "CRITICAL WORK WEEK FAULT";
-            metric.innerText = Math.max(l1_gross, l2_gross).toFixed(2) + " HRS MAX";
-            desc.innerText = `CRITICAL: ${offendingLine} EXCEEDS 168-HR PHYSICAL LIMIT`;
-            return;
-        }
-    }
-
-    // Normal Operations routing feedback mapping paths
-    if (currentEngineMode === 'A') {
-        title.innerText = "OPERATIONAL VARIANCE (TONS)";
-        let deltaVal = activeRealities.plant.delta;
-        metric.innerText = (deltaVal >= 0 ? '+' : '') + deltaVal.toFixed(2) + " TONS";
-        
-        if (deltaVal < 0) {
-            card.className = "p-4 rounded-xl text-center bg-amber-950 border-amber-600 text-amber-200 font-bold shadow";
-            desc.innerText = "Production volume curtailed below baseline commercial target requirements due to capacity limits.";
+    window.toggleAccordion = function (id) {
+        const el = document.getElementById(id);
+        const icon = document.getElementById(id + '_toggle_icon');
+        if (!el) return;
+        if (el.classList.contains('hidden')) {
+            el.classList.remove('hidden');
+            if (icon) icon.style.transform = 'rotate(90deg)';
         } else {
-            card.className = "p-4 rounded-xl text-center bg-green-950 border-green-600 text-green-200 font-bold shadow";
-            desc.innerText = "Capacity surplus satisfied. Plant operating within standard targeted specifications threshold.";
+            el.classList.add('hidden');
+            if (icon) icon.style.transform = 'rotate(0deg)';
         }
-    } else {
-        title.innerText = "STAFFING EXTRA SCHEDULE CAPACITY GAP";
-        let activeL1Gross = fetchUserOverrideRawVal('l1_gross_hrs') !== null ? fetchUserOverrideRawVal('l1_gross_hrs') : scorecardDefaults.l1.gross;
-        let activeL2Gross = fetchUserOverrideRawVal('l2_gross_hrs') !== null ? fetchUserOverrideRawVal('l2_gross_hrs') : scorecardDefaults.l2.gross;
-        
-        let grossStaffedAvailableSum = activeL1Gross + activeL2Gross;
-        let grossStaffedRequiredSum = activeRealities.l1.gross_required + activeRealities.l2.gross_required;
-        let gap = grossStaffedRequiredSum - grossStaffedAvailableSum;
+    };
 
-        if (gap > 0) {
-            card.className = "p-4 rounded-xl text-center bg-amber-950 border-amber-600 text-amber-200 font-bold shadow";
-            metric.innerText = "+" + gap.toFixed(2) + " COMBINED GROSS HOURS REQUIRED";
-            desc.innerText = "Staffing deficits detected. Increase scheduled staffed hours setup parameters to achieve volume quotas.";
-        } else {
-            card.className = "p-4 rounded-xl text-center bg-green-950 border-green-600 text-green-200 font-bold shadow";
-            metric.innerText = "0.00 HOURS EXTRA CAPACITY NEEDED";
-            desc.innerText = "Available staffed scheduled hours window completely satisfies baseline targets demand.";
+    // State persistence (versioned v2)
+    function saveState() {
+        try {
+            const encoded = encodeState(appState);
+            localStorage.setItem(STORAGE_KEY, encoded);
+            const newUrl = window.location.protocol + '//' + window.location.host + window.location.pathname + '?scenario=' + encoded;
+            window.history.replaceState({ path: newUrl }, '', newUrl);
+        } catch (err) {
+            console.error('Failed to save planner state:', err);
         }
     }
-}
 
-// Helper extractor safely querying active inputs numbers
-function fetchUserOverrideRawVal(metricKey) {
-    const element = document.getElementById(`override_${metricKey}`);
-    if (!element || element.value === '') return null;
-    return parseFloat(element.value);
-}
-
-function extractActiveRealityDisplayVal(metricKey) {
-    // Process macro properties routing directly
-    if (metricKey === 'combined_active_tonnage') return activeRealities.plant.active_total;
-    if (metricKey === 'line1_total_out') return activeRealities.l1.total_tonnage;
-    if (metricKey === 'line2_total_out') return activeRealities.l2.total_tonnage;
-
-    // Deconstruct parts targeting standard inner structures elements patterns
-    let parts = metricKey.split('_');
-    if (parts.length === 2) {
-        // E.g. l1_gross_hrs, l1_ooe, l1_au
-        let line = parts[0];
-        let prop = parts[1];
-        if (prop === 'gross') return activeRealities[line].gross;
-        if (prop === 'ooe') return activeRealities[line].ooe;
-        if (prop === 'au') return activeRealities[line].au_active;
-    } else if (parts.length === 3) {
-        // E.g. l1_pregel_speed, l1_pregel_time, l1_pregel_mass
-        let line = parts[0];
-        let prod = parts[1];
-        let type = parts[2];
-        let prodItem = activeRealities[line].products[prod];
-        if (!prodItem) return 0;
-        if (type === 'speed') return prodItem.speed;
-        if (type === 'time') return prodItem.calculatedTimePct;
-        if (type === 'output') return prodItem.calculatedOutputPct;
-        if (type === 'mass') return prodItem.calculatedMass;
-        if (type === 'delta') return prodItem.calculatedMass - prodItem.demand;
-    }
-    return 0;
-}
-
-// DRAG AND DROP ARCHITECTURE ENGINEERING INTERFACES IMPLEMENTATION
-function handleDragStart(event, metricKey) {
-    event.dataTransfer.setData("text/plain", metricKey);
-    event.dataTransfer.effectAllowed = "move";
-}
-
-function allowDrop(event) {
-    event.preventDefault();
-    event.currentTarget.classList.add('drag-over');
-}
-
-// Clean up visual highlight bounds on leave events
-document.querySelectorAll('[id^="bay_"]').forEach(bay => {
-    bay.addEventListener('dragleave', (e) => { e.currentTarget.classList.remove('drag-over'); });
-});
-
-function handleDrop(event, targetBayIndicator) {
-    event.preventDefault();
-    const bayElement = event.currentTarget;
-    bayElement.classList.remove('drag-over');
-
-    const draggedKey = event.dataTransfer.getData("text/plain");
-    if (!prettyLabels.hasOwnProperty(draggedKey)) return; // Security boundary guardrail
-
-    // Strict exclusivity checking implementation routing rules
-    if (targetBayIndicator === 'X') {
-        if (draggedKey === assignedYAxis) assignedYAxis = null;
-        assignedXAxis = draggedKey;
-    } else if (targetBayIndicator === 'Y') {
-        if (draggedKey === assignedXAxis) assignedXAxis = null;
-        assignedYAxis = draggedKey;
-    } else if (targetBayIndicator === 'Z') {
-        // Prevent duplicate assignment parameters inside slider array configuration
-        if (assignedZSliders.some(z => z.key === draggedKey)) return;
-        if (assignedZSliders.length >= 3) {
-            // Remove first structural index position to maintain 3 slots cap ceiling parameter rule
-            assignedZSliders.shift();
+    function normalizeLoadedState(raw) {
+        if (!raw || typeof raw !== 'object' || raw.version !== SCHEMA_VERSION || !raw.lines) {
+            return null;
         }
-        assignedZSliders.push({ key: draggedKey });
+        const fresh = createDefaultState();
+        LINES.forEach(l => {
+            const src = raw.lines[l];
+            if (!src || typeof src !== 'object') return;
+            fresh.lines[l].days = src.days ?? fresh.lines[l].days;
+            fresh.lines[l].au = src.au ?? fresh.lines[l].au;
+            fresh.lines[l].oee = src.oee ?? fresh.lines[l].oee;
+            PRODUCTS.forEach(p => {
+                const srcP = src.products && src.products[p];
+                if (!srcP || typeof srcP !== 'object') return;
+                fresh.lines[l].products[p] = {
+                    enabled: Boolean(srcP.enabled),
+                    rate: srcP.rate ?? 0,
+                    target: srcP.target ?? 0,
+                    rank: parseInt(srcP.rank, 10) || fresh.lines[l].products[p].rank,
+                    overflowTo: typeof srcP.overflowTo === 'string' ? srcP.overflowTo : 'overtime'
+                };
+            });
+        });
+        return fresh;
     }
 
-    syncAnalyticalBaysLayout();
-    runSolverPipeline();
-}
+    function loadInitialState() {
+        const urlParams = new URLSearchParams(window.location.search);
+        if (urlParams.has('scenario')) {
+            const rawParam = urlParams.get('scenario');
+            try {
+                const parsed = decodeState(rawParam);
+                const normalized = normalizeLoadedState(parsed);
+                if (normalized) {
+                    appState = normalized;
+                    return;
+                }
+                showNotice('The shared link used an older or incompatible format and was ignored. Starting with defaults.');
+            } catch (err) {
+                showNotice('The shared scenario link could not be read and was ignored. Starting with defaults.');
+            }
+            // Clear invalid query param without wiping localStorage
+            const cleanUrl = window.location.protocol + '//' + window.location.host + window.location.pathname;
+            window.history.replaceState({ path: cleanUrl }, '', cleanUrl);
+            return;
+        }
 
-function syncAnalyticalBaysLayout() {
-    // Update Horizontal X-Axis configurations
-    const dockedX = document.getElementById('docked_x');
-    const phX = document.getElementById('placeholder_x');
-    if (assignedXAxis) {
-        dockedX.innerText = prettyLabels[assignedXAxis];
-        dockedX.classList.remove('hidden');
-        phX.classList.add('hidden');
-    } else {
-        dockedX.classList.add('hidden');
-        phX.classList.remove('hidden');
+        const stored = localStorage.getItem(STORAGE_KEY);
+        if (stored) {
+            try {
+                const parsed = decodeState(stored);
+                const normalized = normalizeLoadedState(parsed);
+                if (normalized) {
+                    appState = normalized;
+                }
+            } catch (err) {
+                localStorage.removeItem(STORAGE_KEY);
+            }
+        }
     }
 
-    // Update Vertical Y-Axis metrics configurations
-    const dockedY = document.getElementById('docked_y');
-    const phY = document.getElementById('placeholder_y');
-    if (assignedYAxis) {
-        dockedY.innerText = prettyLabels[assignedYAxis];
-        dockedY.classList.remove('hidden');
-        phY.classList.add('hidden');
-    } else {
-        dockedY.classList.add('hidden');
-        phY.classList.remove('hidden');
-    }
+    // Reset with confirmation + 1-step Undo
+    window.resetPlanner = function () {
+        if (!window.confirm('Reset all lines, targets, rates, and eligibility back to defaults?')) {
+            return;
+        }
+        undoSnapshot = cloneState(appState);
+        appState = createDefaultState();
+        document.getElementById('btn_undo_reset').classList.remove('hidden');
+        renderStructure();
+        recomputeAndPatch();
+    };
 
-    // Repopulate sliding shifters components lists container frames
-    const dockedZList = document.getElementById('docked_z_list');
-    const phZ = document.getElementById('placeholder_z');
-    const slidersWrapper = document.getElementById('z_sliders_wrapper');
-    const slidersStack = document.getElementById('z_sliders_stack');
+    window.undoReset = function () {
+        if (!undoSnapshot) return;
+        appState = cloneState(undoSnapshot);
+        undoSnapshot = null;
+        document.getElementById('btn_undo_reset').classList.add('hidden');
+        renderStructure();
+        recomputeAndPatch();
+    };
 
-    slidersStack.innerHTML = ''; // Reset controls layouts tree context cleanly
+    // Structural Render: Eligibility Grid + Line Cards (only re-run when structure changes)
+    function renderEligibilityGrid() {
+        const container = document.getElementById('eligibility_panel');
+        if (!container) return;
 
-    if (assignedZSliders.length > 0) {
-        phZ.classList.add('hidden');
-        dockedZList.classList.remove('hidden');
-        dockedZList.innerHTML = '';
+        const headerCells = PRODUCTS.map(p => `<th>${PRODUCT_LABELS[p]} (t/h)</th>`).join('');
+        const rows = LINES.map(l => {
+            const cells = PRODUCTS.map(p => {
+                const prod = appState.lines[l].products[p];
+                return `
+                    <td>
+                        <div class="elig-cell">
+                            <input type="checkbox" class="elig-check" id="elig_${l}_${p}" ${prod.enabled ? 'checked' : ''}
+                                onchange="onEligibilityToggle('${l}', '${p}', this.checked)" title="Enable ${PRODUCT_LABELS[p]} on ${LINE_LABELS[l]}">
+                            <div class="elig-rate-wrap">
+                                <input type="number" step="0.1" min="0" id="rate_${l}_${p}" value="${prod.rate}"
+                                    ${prod.enabled ? '' : 'disabled'}
+                                    oninput="onRateChange('${l}', '${p}', this.value)"
+                                    autocomplete="off" class="solver-input" aria-label="${LINE_LABELS[l]} ${PRODUCT_LABELS[p]} rate">
+                                <span class="elig-unit">t/h</span>
+                            </div>
+                        </div>
+                    </td>
+                `;
+            }).join('');
 
-        slidersWrapper.classList.remove('hidden');
-
-        assignedZSliders.forEach((zObj, idx) => {
-            // Inject minor metadata configurations chip badges tags inside the bay wrapper box
-            const chip = document.createElement('span');
-            chip.className = "text-[9px] font-bold text-blue-300 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 truncate max-w-full inline-block relative pr-4";
-            chip.innerText = prettyLabels[zObj.key];
-            
-            const delBtn = document.createElement('button');
-            delBtn.innerText = '×';
-            delBtn.className = "absolute right-0.5 top-0 text-red-400 hover:text-red-200 font-bold px-0.5 text-[10px]";
-            delBtn.onclick = (e) => {
-                e.stopPropagation();
-                assignedZSliders.splice(idx, 1);
-                syncAnalyticalBaysLayout();
-                runSolverPipeline();
-            };
-            chip.appendChild(delBtn);
-            dockedZList.appendChild(chip);
-
-            // Build standard multi-slot slider slider physical track module matching requirements
-            let currentLiveVal = extractActiveRealityDisplayVal(zObj.key);
-            
-            // Determine scaling bounds context boundaries criteria rule properties
-            let isPercentage = zObj.key.includes('ooe') || zObj.key.includes('au') || zObj.key.includes('time') || zObj.key.includes('output');
-            let minRange = 0;
-            let maxRange = isPercentage ? 100 : (currentLiveVal > 0 ? precisionRound(currentLiveVal * 2) : 200);
-            let stepInc = 0.1; // Hardcoded strictly to 0.1 as requested per user prompt rules
-
-            const sliderContainer = document.createElement('div');
-            sliderContainer.className = "bg-slate-950 p-2 rounded border border-slate-800 space-y-1";
-            sliderContainer.innerHTML = `
-                <div class="flex justify-between items-center text-[10px]">
-                    <span class="font-extrabold text-slate-300 truncate max-w-[70%]">${prettyLabels[zObj.key]}</span>
-                    <span id="slider_val_lbl_${zObj.key}" class="font-mono text-orange-400 font-bold bg-slate-900 px-1 rounded border border-slate-800">0.00</span>
-                </div>
-                <input type="range" id="slider_control_${zObj.key}" min="${minRange}" max="${maxRange}" step="${stepInc}" value="${currentLiveVal}" 
-                    oninput="handleZSliderMovement('${zObj.key}', this.value)" class="w-full accent-orange-500 h-1 bg-slate-800 rounded-lg cursor-pointer">
+            return `
+                <tr>
+                    <td class="elig-line-name">${LINE_LABELS[l]}</td>
+                    ${cells}
+                </tr>
             `;
-            slidersStack.appendChild(sliderContainer);
-            document.getElementById(`slider_val_lbl_${zObj.key}`).innerText = currentLiveVal.toFixed(2) + (isPercentage ? '%' : '');
-        });
-    } else {
-        dockedZList.classList.add('hidden');
-        phZ.classList.remove('hidden');
-        slidersWrapper.classList.add('hidden');
-    }
-}
+        }).join('');
 
-function handleZSliderMovement(metricKey, positionValue) {
-    let numVal = parseFloat(positionValue) || 0;
-    let isPercentage = metricKey.includes('ooe') || metricKey.includes('au') || metricKey.includes('time') || metricKey.includes('output');
-    
-    document.getElementById(`slider_val_lbl_${metricKey}`).innerText = numVal.toFixed(2) + (isPercentage ? '%' : '');
-
-    // Access underlying matrix target node row reference to force text updates dynamically
-    let parts = metricKey.split('_');
-    let targetInputElementId = "";
-    if (parts.length === 2) targetInputElementId = `override_${parts[0]}_${parts[1]}`;
-    else if (parts.length === 3) targetInputElementId = `override_${parts[0]}_${parts[1]}_${parts[2]}`;
-
-    const inputNode = document.getElementById(targetInputElementId);
-    if (inputNode) {
-        inputNode.value = numVal.toFixed(2);
-        
-        const activeClasses = ['bg-gray-100', 'text-slate-900', 'border-orange-500', 'font-bold'];
-        const emptyClasses = ['bg-slate-950', 'text-slate-100', 'border-slate-800'];
-        
-        inputNode.classList.remove(...emptyClasses);
-        inputNode.classList.add(...activeClasses);
+        container.innerHTML = `
+            <table class="eligibility-table">
+                <thead>
+                    <tr>
+                        <th>Line</th>
+                        ${headerCells}
+                    </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+            </table>
+        `;
     }
 
-    runSolverPipeline();
-}
+    function getEligibleOverflowTargets(sourceLineId, product) {
+        return LINES.filter(l => l !== sourceLineId && appState.lines[l].products[product].enabled);
+    }
 
-function clearAllChartAxes() {
-    assignedXAxis = null;
-    assignedYAxis = null;
-    assignedZSliders = [];
-    syncAnalyticalBaysLayout();
-    runSolverPipeline();
-}
+    function renderLinesGrid() {
+        const grid = document.getElementById('lines_grid');
+        if (!grid) return;
 
-// 10-DOT PREDICTIVE SWEEP SIMULATION ENGINE & CHART.JS RECONSTRUCTION ARCHITECTURE
-function initChartArchitecture() {
-    const contextCanvasElement = document.getElementById('predictiveSimulationChart').getContext('2d');
-    
-    simulationChartInstance = new Chart(contextCanvasElement, {
-        type: 'line',
-        data: {
-            datasets: [
-                {
-                    label: 'Predictive Sweep Trend Curve',
-                    data: [],
-                    borderColor: '#3b82f6',
-                    borderWidth: 2,
-                    backgroundColor: 'rgba(59, 130, 246, 0.05)',
-                    fill: true,
-                    tension: 0.1,
-                    pointRadius: 4,
-                    pointBackgroundColor: '#2563eb',
-                    pointBorderColor: '#0f172a',
-                    id: 'trend_dataset'
-                },
-                {
-                    label: 'Active "You Are Here" Tracker Locator Dot',
-                    data: [],
-                    pointRadius: 8,
-                    pointHoverRadius: 10,
-                    pointBackgroundColor: '#f97316',
-                    pointBorderColor: '#ffffff',
-                    pointBorderWidth: 3,
-                    showLine: false,
-                    id: 'locator_dataset'
-                }
-            ]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                legend: { display: false },
-                tooltip: {
-                    callbacks: {
-                        label: function(context) {
-                            return `X: ${context.parsed.x.toFixed(2)}, Y: ${context.parsed.y.toFixed(2)}`;
+        grid.innerHTML = LINES.map(l => {
+            const line = appState.lines[l];
+            const enabledProducts = PRODUCTS.filter(p => line.products[p].enabled);
+
+            const productCardsHtml = enabledProducts.length === 0
+                ? `<div class="empty-line-note">No products enabled on ${LINE_LABELS[l]}.<br>Tick products in <strong>Line Capabilities &amp; Run Rates</strong> above to activate this line.</div>`
+                : enabledProducts.map(p => {
+                    const prod = line.products[p];
+                    const overflowTargets = getEligibleOverflowTargets(l, p);
+                    const optionEntries = [
+                        { value: 'overtime', label: `Overtime (stay on ${LINE_LABELS[l]})` },
+                        ...overflowTargets.map(tl => ({ value: tl, label: `Spill → ${LINE_LABELS[tl]}` }))
+                    ];
+                    if (overflowTargets.length >= 2) {
+                        for (let i = 0; i < overflowTargets.length; i++) {
+                            for (let j = 0; j < overflowTargets.length; j++) {
+                                if (i === j) continue;
+                                const first = overflowTargets[i];
+                                const second = overflowTargets[j];
+                                optionEntries.push({
+                                    value: `${first},${second}`,
+                                    label: `Spill → ${LINE_LABELS[first]}, then ${LINE_LABELS[second]}`
+                                });
+                            }
                         }
                     }
-                }
-            },
-            scales: {
-                x: {
-                    type: 'linear',
-                    grid: { color: '#334155/30', borderColor: '#475569' },
-                    ticks: { color: '#94a3b8', font: { family: 'monospace', size: 10 } },
-                    title: { display: true, text: 'X Axis Variable', color: '#cbd5e1', font: { size: 11, weight: 'bold' } }
-                },
-                y: {
-                    type: 'linear',
-                    grid: { color: '#334155/30', borderColor: '#475569' },
-                    ticks: { color: '#94a3b8', font: { family: 'monospace', size: 10 } },
-                    title: { display: true, text: 'Y Axis Metric', color: '#cbd5e1', font: { size: 11, weight: 'bold' } },
-                    min: 0 // Defensive standard boundary clamping mapping rule default state
-                }
-            }
-        }
-    });
-}
+                    const hasSelectedTarget = optionEntries.some(opt => opt.value === prod.overflowTo);
+                    const overflowOptions = optionEntries.map(
+                        opt => `<option value="${opt.value}" ${prod.overflowTo === opt.value ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`
+                    );
+                    if (!hasSelectedTarget) {
+                        const badLabels = prod.overflowTo.split(',').map(id => LINE_LABELS[id] || id).join(' → ');
+                        overflowOptions.push(`<option value="${escapeHtml(prod.overflowTo)}" selected>Spill → ${escapeHtml(badLabels)} (ineligible)</option>`);
+                    }
 
-function refreshChartVisualizationData() {
-    if (!simulationChartInstance) return;
+                    return `
+                        <div class="product-card prod-${p}" id="prod_card_${l}_${p}">
+                            <div class="product-top">
+                                <div class="product-name-wrap">
+                                    <span class="product-name">${PRODUCT_LABELS[p]}</span>
+                                    <span class="product-rate-pill" id="rate_pill_${l}_${p}">${Number(prod.rate || 0).toFixed(1)} t/h</span>
+                                </div>
+                                <label class="rank-wrap" title="Priority: 1 is protected longest, 3 is cut first when short on capacity">
+                                    <span>Priority</span>
+                                    <select id="rank_${l}_${p}" class="solver-select rank-select" onchange="onRankChange('${l}', '${p}', this.value)">
+                                        <option value="1" ${prod.rank === 1 ? 'selected' : ''}>1</option>
+                                        <option value="2" ${prod.rank === 2 ? 'selected' : ''}>2</option>
+                                        <option value="3" ${prod.rank === 3 ? 'selected' : ''}>3</option>
+                                    </select>
+                                </label>
+                            </div>
 
-    // Block updates if axes are unassigned
-    if (!assignedXAxis || !assignedYAxis) {
-        simulationChartInstance.data.datasets[0].data = [];
-        simulationChartInstance.data.datasets[1].data = [];
-        simulationChartInstance.options.scales.x.title.text = "X Axis (No Parameter Dropped)";
-        simulationChartInstance.options.scales.y.title.text = "Y Axis (No Parameter Dropped)";
-        simulationChartInstance.update();
-        return;
+                            <div class="product-inputs">
+                                <div class="input-field">
+                                    <label for="target_${l}_${p}">Target (tons)</label>
+                                    <input type="number" step="0.1" min="0" id="target_${l}_${p}" value="${prod.target}"
+                                        oninput="onTargetChange('${l}', '${p}', this.value)"
+                                        autocomplete="off" class="solver-input">
+                                </div>
+                                <div class="input-field">
+                                    <label for="overflow_${l}_${p}">Overflow →</label>
+                                    <select id="overflow_${l}_${p}" class="solver-select" onchange="onOverflowChange('${l}', '${p}', this.value)">
+                                        ${overflowOptions.join('')}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="product-results" id="prod_res_${l}_${p}">
+                                <span>Deliverable: <strong>0.00 t</strong></span>
+                                <span>0.0 h</span>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+
+            return `
+                <article class="line-column ${enabledProducts.length === 0 ? 'is-inactive' : ''}" id="col_${l}">
+                    <div class="line-header">
+                        <h2 class="line-title">${LINE_LABELS[l]}</h2>
+                        <span class="line-badge" id="badge_${l}">${enabledProducts.length === 0 ? 'Inactive' : 'Active'}</span>
+                    </div>
+
+                    <div class="line-settings-grid">
+                        <div class="input-field">
+                            <label for="days_${l}">Days / wk</label>
+                            <input type="number" step="0.5" min="0" max="7" id="days_${l}" value="${line.days}"
+                                oninput="onLineSettingChange('${l}', 'days', this.value)" autocomplete="off" class="solver-input">
+                        </div>
+                        <div class="input-field">
+                            <label for="au_${l}">AU (%)</label>
+                            <input type="number" step="1" min="0" max="100" id="au_${l}" value="${line.au}"
+                                oninput="onLineSettingChange('${l}', 'au', this.value)" autocomplete="off" class="solver-input">
+                        </div>
+                        <div class="input-field">
+                            <label for="oee_${l}">OEE (%)</label>
+                            <input type="number" step="0.5" min="0" max="100" id="oee_${l}" value="${line.oee}"
+                                oninput="onLineSettingChange('${l}', 'oee', this.value)" autocomplete="off" class="solver-input">
+                        </div>
+                    </div>
+
+                    <div class="line-meta-strip" id="meta_${l}">
+                        <span>Planned: 0.0 h</span>
+                        <span>Run pool: 0.0 h</span>
+                    </div>
+
+                    <div class="capacity-bar-section">
+                        <div class="capacity-bar-header">
+                            <span>Weekly Capacity</span>
+                            <span id="util_${l}">0.0%</span>
+                        </div>
+                        <div class="capacity-bar-track" id="bar_${l}"></div>
+                        <div class="bar-legend" id="legend_${l}"></div>
+                    </div>
+
+                    <div class="spill-badges hidden" id="spills_${l}"></div>
+
+                    <div class="line-headline" id="headline_${l}">
+                        <div class="headline-output">Deliverable: <strong>0.00 t</strong> within 5/7</div>
+                        <div class="headline-shift shift-spare">0.0 h spare</div>
+                    </div>
+
+                    ${enabledProducts.length > 0 ? `
+                        <button type="button" class="sim-toggle-btn ${simUiState[l] && simUiState[l].open ? 'is-open' : ''}" id="sim_btn_${l}" onclick="toggleLineSimulator('${l}')">
+                            <span>⚡ What-If Simulator (% Time / % Mix)</span>
+                            <span id="sim_arrow_${l}">${simUiState[l] && simUiState[l].open ? '▾' : '▸'}</span>
+                        </button>
+                        <div class="sim-drawer ${simUiState[l] && simUiState[l].open ? '' : 'hidden'}" id="sim_drawer_${l}"></div>
+                    ` : ''}
+
+                    <div class="products-stack">
+                        ${productCardsHtml}
+                    </div>
+                </article>
+            `;
+        }).join('');
     }
 
-    // --- STABLE SWEEP WINDOW DEFINITIONS ---
-    // Use fixed physical limits to prevent the grid from resizing
-    const AXIS_LIMITS = {
-        percentage: { min: 0, max: 100 },
-        hours:      { min: 0, max: 168 },
-        tonnage:    { min: 0, max: 300 } 
+    function renderStructure() {
+        renderEligibilityGrid();
+        renderLinesGrid();
+    }
+
+    // Input Event Handlers (mutate state, patch outputs without destroying focus)
+    window.onEligibilityToggle = function (lineId, product, checked) {
+        appState.lines[lineId].products[product].enabled = Boolean(checked);
+        if (!checked) {
+            appState.lines[lineId].products[product].target = 0;
+            appState.lines[lineId].products[product].overflowTo = 'overtime';
+            // Remove lineId from any other line's overflow target chain for this product
+            LINES.forEach(other => {
+                const cur = appState.lines[other].products[product].overflowTo;
+                if (typeof cur === 'string' && cur !== 'overtime') {
+                    const remaining = cur.split(',').filter(id => id && id !== lineId);
+                    appState.lines[other].products[product].overflowTo = remaining.length > 0 ? remaining.join(',') : 'overtime';
+                }
+            });
+        }
+        renderStructure();
+        recomputeAndPatch();
     };
 
-    const isPercentage = assignedXAxis.includes('ooe') || assignedXAxis.includes('au') || assignedXAxis.includes('time') || assignedXAxis.includes('output');
-    const isHours = assignedXAxis.includes('gross_hrs');
-    const limits = isPercentage ? AXIS_LIMITS.percentage : (isHours ? AXIS_LIMITS.hours : AXIS_LIMITS.tonnage);
+    window.onRateChange = function (lineId, product, value) {
+        appState.lines[lineId].products[product].rate = value === '' ? 0 : parseFloat(value);
+        const pill = document.getElementById(`rate_pill_${lineId}_${product}`);
+        if (pill) {
+            const num = parseFloat(value);
+            pill.textContent = `${Number.isFinite(num) ? num.toFixed(1) : '0.0'} t/h`;
+        }
+        recomputeAndPatch();
+    };
 
-    const minSweepBound = limits.min;
-    const maxSweepBound = limits.max;
-    const resolution = 30; // Higher resolution for smooth curves
-    const allocationIncrementStep = (maxSweepBound - minSweepBound) / (resolution - 1);
+    window.onLineSettingChange = function (lineId, field, value) {
+        appState.lines[lineId][field] = value === '' ? 0 : parseFloat(value);
+        recomputeAndPatch();
+    };
 
-    // Identify target input for simulation
-    let xParts = assignedXAxis.split('_');
-    let mappedInputElementTargetID = (xParts.length === 2) 
-        ? `override_${xParts[0]}_${xParts[1]}` 
-        : `override_${xParts[0]}_${xParts[1]}_${xParts[2]}`;
+    window.onTargetChange = function (lineId, product, value) {
+        appState.lines[lineId].products[product].target = value === '' ? 0 : parseFloat(value);
+        recomputeAndPatch();
+    };
 
-    let structuredCurvePointsDataset = [];
+    window.onRankChange = function (lineId, product, value) {
+        appState.lines[lineId].products[product].rank = parseInt(value, 10) || 1;
+        recomputeAndPatch();
+    };
 
-    // Background sweeping simulation loop
-    for (let i = 0; i < resolution; i++) {
-        let temporaryStepVal = minSweepBound + (allocationIncrementStep * i);
-        let virtualStateOverrideTracker = {};
-        
-        const inputBoxes = document.querySelectorAll('input[id^="override_"]');
-        inputBoxes.forEach(box => {
-            if (box.value !== '') virtualStateOverrideTracker[box.id] = parseFloat(box.value);
+    window.onOverflowChange = function (lineId, product, value) {
+        appState.lines[lineId].products[product].overflowTo = value;
+        recomputeAndPatch();
+    };
+
+    // Pure calculation + DOM patching
+    function recomputeAndPatch() {
+        const result = solvePlant(appState);
+
+        patchWarnings(result.warnings);
+        patchPlantSummary(result.plant, result.lines);
+        LINES.forEach(l => {
+            patchLineCard(result.lines[l]);
+            if (simUiState[l] && simUiState[l].open) {
+                patchSimulatorPreview(l);
+            }
+        });
+        saveState();
+    }
+
+    function patchWarnings(warnings) {
+        const panel = document.getElementById('warnings_panel');
+        if (!panel) return;
+        if (!warnings || warnings.length === 0) {
+            panel.classList.add('hidden');
+            panel.innerHTML = '';
+            return;
+        }
+        const hasError = warnings.some(w => w.severity === 'error');
+        panel.className = hasError ? 'warnings-panel' : 'warnings-panel warnings-only';
+        panel.innerHTML = warnings.map(w => `
+            <div class="warning-item ${w.severity === 'warning' ? 'is-warning' : ''}">
+                <span>${w.severity === 'error' ? '⛔' : '⚠️'}</span>
+                <span>${escapeHtml(w.message)}</span>
+            </div>
+        `).join('');
+    }
+
+    function patchPlantSummary(plant, lines) {
+        const hud = document.getElementById('operator_hud_card');
+        const title = document.getElementById('operator_hud_title');
+        const metric = document.getElementById('operator_hud_metric');
+        const desc = document.getElementById('operator_hud_desc');
+
+        if (plant.hasImpossibleLine) {
+            const names = plant.impossibleLines.map(id => LINE_LABELS[id]).join(', ');
+            const worst = Math.max(...plant.impossibleLines.map(id => lines[id].totalClockHoursNeeded));
+            hud.className = 'hud-card status-red';
+            title.textContent = 'Impossible Schedule (>168 h)';
+            metric.textContent = `${worst.toFixed(1)} h / 168 h`;
+            desc.textContent = `${names} exceeds the 168-hour weekly limit. Spill volume or reduce target.`;
+        } else if (plant.hasUnresolvableDemand) {
+            hud.className = 'hud-card status-red';
+            title.textContent = 'Missing Rate or OEE';
+            metric.textContent = 'Check Warnings';
+            desc.textContent = 'One or more targets have 0 t/h run rate or 0% OEE and cannot be calculated.';
+        } else if (plant.operatorExtraClockHours > 0) {
+            const driverNames = plant.overtimeDrivers.map(id => LINE_LABELS[id]).join(' & ');
+            hud.className = 'hud-card status-amber';
+            title.textContent = 'Operator Extra Shift Time';
+            metric.textContent = `+${plant.operatorExtraClockHours.toFixed(1)} h`;
+            desc.textContent = `Driven by ${driverNames}. Moving tons off ${driverNames} cuts operator overtime directly.`;
+        } else {
+            hud.className = 'hud-card status-green';
+            title.textContent = 'Operator Extra Shift Time';
+            metric.textContent = '0.0 h';
+            desc.textContent = plant.totalTargetTons > 0
+                ? 'Full weekly target fits within the planned 5/7 schedule across all lines.'
+                : 'Enter OEE, run rates, and target tons to simulate the week.';
+        }
+
+        document.getElementById('plant_deliverable').textContent = plant.totalDeliverableTons.toFixed(2);
+        document.getElementById('plant_target').textContent = plant.totalTargetTons.toFixed(2);
+        document.getElementById('plant_shortfall').textContent = plant.totalShortfallTons.toFixed(2);
+
+        const sfBox = document.getElementById('plant_shortfall_box');
+        if (plant.hasImpossibleLine || plant.hasUnresolvableDemand) {
+            sfBox.className = 'stat-tile status-red';
+        } else if (plant.totalShortfallTons > 0) {
+            sfBox.className = 'stat-tile status-amber';
+        } else {
+            sfBox.className = 'stat-tile status-green';
+        }
+
+        // Projections
+        PRODUCTS.forEach(p => {
+            document.getElementById(`proj_mo_${p}`).textContent = plant.productTotals[p].monthlyDeliverable.toFixed(1);
+            document.getElementById(`proj_yr_${p}`).textContent = plant.productTotals[p].yearlyDeliverable.toFixed(1);
+        });
+        document.getElementById('proj_mo_total').textContent = plant.monthlyTotalDeliverable.toFixed(1);
+        document.getElementById('proj_yr_total').textContent = plant.yearlyTotalDeliverable.toFixed(1);
+    }
+
+    function patchLineCard(lr) {
+        const col = document.getElementById(`col_${lr.id}`);
+        const badge = document.getElementById(`badge_${lr.id}`);
+        if (!col || !badge) return;
+
+        col.classList.toggle('is-inactive', !lr.active);
+        col.classList.toggle('is-driver', lr.drivesOvertime && !lr.impossible);
+        col.classList.toggle('is-impossible', lr.impossible);
+
+        if (!lr.active) {
+            badge.className = 'line-badge';
+            badge.textContent = 'Inactive';
+        } else if (lr.impossible) {
+            badge.className = 'line-badge badge-impossible';
+            badge.textContent = `Impossible (${lr.totalClockHoursNeeded.toFixed(1)} h)`;
+        } else if (lr.drivesOvertime) {
+            badge.className = 'line-badge badge-driver';
+            badge.textContent = 'Drives Overtime';
+        } else if (lr.extraClockHours > 0) {
+            badge.className = 'line-badge badge-driver';
+            badge.textContent = `+${lr.extraClockHours.toFixed(1)} h OT`;
+        } else {
+            badge.className = 'line-badge badge-ok';
+            badge.textContent = 'Within 5/7';
+        }
+
+        const meta = document.getElementById(`meta_${lr.id}`);
+        meta.innerHTML = `
+            <span>Planned: ${lr.plannedClockHours.toFixed(1)} h</span>
+            <span>Run pool: ${lr.availableRunHours.toFixed(1)} h</span>
+        `;
+
+        // Capacity Bar
+        document.getElementById(`util_${lr.id}`).textContent = `${lr.utilizationPct.toFixed(1)}%`;
+        const bar = document.getElementById(`bar_${lr.id}`);
+        const legend = document.getElementById(`legend_${lr.id}`);
+
+        const totalScalePct = 100 + Math.min(lr.overtimePctOfPlanned, 100);
+        const plannedWidthPct = (100 / totalScalePct) * 100;
+        const otWidthPct = (Math.min(lr.overtimePctOfPlanned, 100) / totalScalePct) * 100;
+
+        const plannedSegsHtml = lr.barSegments.map(seg => {
+            const cls = seg.type === 'product'
+                ? `seg-${seg.product}`
+                : (seg.type === 'spill' ? 'seg-spill' : 'seg-spare');
+            return `<div class="bar-seg ${cls}" style="width: ${seg.pctOfPlanned}%;" title="${escapeHtml(seg.label)}: ${seg.runHours.toFixed(1)} run h (${seg.pctOfPlanned.toFixed(1)}%)"></div>`;
+        }).join('');
+
+        bar.innerHTML = `
+            <div class="capacity-bar-planned" style="width: ${plannedWidthPct}%;">
+                ${plannedSegsHtml}
+            </div>
+            ${lr.overtimePctOfPlanned > 0 ? `<div class="bar-100-marker" style="left: ${plannedWidthPct}%;" title="100% of 5/7 planned capacity"></div>` : ''}
+            ${lr.overtimePctOfPlanned > 0 ? `<div class="capacity-bar-ot" style="width: ${otWidthPct}%;" title="Overtime: +${lr.extraClockHours.toFixed(1)} clock h"></div>` : ''}
+        `;
+
+        const legendItems = [];
+        lr.barSegments.forEach(seg => {
+            if (seg.type === 'spare') return;
+            const cls = seg.type === 'product' ? `seg-${seg.product}` : 'seg-spill';
+            legendItems.push(`<span class="legend-item"><span class="legend-dot ${cls}"></span>${escapeHtml(seg.label)}</span>`);
+        });
+        if (lr.spareRunHours > 0) {
+            legendItems.push(`<span class="legend-item"><span class="legend-dot seg-spare"></span>Spare</span>`);
+        }
+        if (lr.extraClockHours > 0) {
+            legendItems.push(`<span class="legend-item"><span class="legend-dot" style="background:#ef4444;"></span>Overtime</span>`);
+        }
+        legend.innerHTML = legendItems.join('');
+
+        // Spill Badges
+        const spillsEl = document.getElementById(`spills_${lr.id}`);
+        const spillBadges = [
+            ...lr.spillOut.map(s => `<span class="spill-badge spill-out">↳ ${s.tons.toFixed(1)} t ${PRODUCT_LABELS[s.product]} → ${escapeHtml(s.toLabel)}</span>`),
+            ...lr.spillIn.map(s => `<span class="spill-badge spill-in">↙ ${s.tons.toFixed(1)} t ${PRODUCT_LABELS[s.product]} from ${escapeHtml(s.fromLabel)}</span>`)
+        ];
+        if (spillBadges.length > 0) {
+            spillsEl.innerHTML = spillBadges.join('');
+            spillsEl.classList.remove('hidden');
+        } else {
+            spillsEl.innerHTML = '';
+            spillsEl.classList.add('hidden');
+        }
+
+        // Headline ("no bullshit" readout)
+        const headline = document.getElementById(`headline_${lr.id}`);
+        let shiftClass = 'shift-spare';
+        let shiftText = `${lr.spareClockHours.toFixed(1)} h spare`;
+        if (lr.impossible) {
+            shiftClass = 'shift-impossible';
+            shiftText = `+${lr.extraClockHours.toFixed(1)} h (>168 h!)`;
+        } else if (lr.extraClockHours > 0) {
+            shiftClass = 'shift-ot';
+            shiftText = `+${lr.extraClockHours.toFixed(1)} h extra shift`;
+        }
+        headline.innerHTML = `
+            <div class="headline-output">Deliverable: <strong>${lr.producedOnLineTons.toFixed(2)} t</strong> within 5/7</div>
+            <div class="headline-shift ${shiftClass}">${shiftText}</div>
+        `;
+
+        // Individual product cards
+        PRODUCTS.forEach(p => {
+            const item = lr.products[p];
+            if (!item.enabled) return;
+            const card = document.getElementById(`prod_card_${lr.id}_${p}`);
+            const resEl = document.getElementById(`prod_res_${lr.id}_${p}`);
+            if (!card || !resEl) return;
+
+            card.classList.remove('status-curtailed', 'status-error');
+            if (item.status === 'curtailed') card.classList.add('status-curtailed');
+            if (item.status === 'error') card.classList.add('status-error');
+
+            const tags = [];
+            if (Array.isArray(item.spills) && item.spills.length > 0) {
+                item.spills.forEach(s => {
+                    tags.push(`<span class="result-tag tag-spilled">↳ ${s.tons.toFixed(1)} t → ${escapeHtml(LINE_LABELS[s.to])}</span>`);
+                });
+            }
+            if (item.curtailedTons > 0) {
+                const tagCls = item.status === 'error' ? 'tag-error' : 'tag-curtailed';
+                tags.push(`<span class="result-tag ${tagCls}">-${item.curtailedTons.toFixed(2)} t short</span>`);
+            } else if (item.target > 0) {
+                tags.push(`<span class="result-tag tag-ok">Full</span>`);
+            }
+
+            resEl.innerHTML = `
+                <span>Home: <strong>${item.homeDeliverableTons.toFixed(2)} t</strong> (${item.homeRunHours.toFixed(1)} h)</span>
+                <span>${tags.join(' ')}</span>
+            `;
+        });
+    }
+
+    // ---- Per-Line What-If Simulator (% Time / % Output Mix) ----
+    function ensureSimState(lineId, forceReset = false) {
+        const res = solvePlant(appState);
+        const lr = res.lines[lineId];
+        const enabledKeys = PRODUCTS.filter(p => lr.products[p].enabled);
+
+        if (!simUiState[lineId] || forceReset) {
+            simUiState[lineId] = {
+                open: simUiState[lineId] ? simUiState[lineId].open : false,
+                mode: 'mix',
+                shares: deriveSharesFromLine(lr, 'mix'),
+                locked: {},
+                totalTons: lr.targetTons,
+                useMaxFit: false
+            };
+        } else {
+            // Re-sync share keys if eligibility changed
+            const curKeys = Object.keys(simUiState[lineId].shares);
+            const sameKeys = curKeys.length === enabledKeys.length && enabledKeys.every(k => curKeys.includes(k));
+            if (!sameKeys) {
+                simUiState[lineId].shares = deriveSharesFromLine(lr, simUiState[lineId].mode);
+                simUiState[lineId].locked = {};
+            }
+        }
+        return simUiState[lineId];
+    }
+
+    function getLockedKeys(st) {
+        return Object.keys(st.locked || {}).filter(k => st.locked[k] && st.shares.hasOwnProperty(k));
+    }
+
+    window.toggleSimLock = function (lineId, product) {
+        const st = ensureSimState(lineId);
+        const enabledKeys = Object.keys(st.shares);
+        if (enabledKeys.length < 2) return;
+
+        if (!st.locked) st.locked = {};
+        if (st.locked[product]) {
+            st.locked[product] = false;
+        } else {
+            const lockedCount = getLockedKeys(st).length;
+            if (lockedCount >= enabledKeys.length - 2) return;
+            st.locked[product] = true;
+        }
+        renderSimulatorDrawer(lineId);
+    };
+
+    window.toggleLineSimulator = function (lineId) {
+        const st = ensureSimState(lineId);
+        st.open = !st.open;
+        if (st.open) {
+            // Seed from latest live plan each time the drawer opens
+            const res = solvePlant(appState);
+            st.shares = deriveSharesFromLine(res.lines[lineId], st.mode);
+            st.locked = {};
+            st.totalTons = res.lines[lineId].targetTons;
+            st.useMaxFit = false;
+        }
+        const btn = document.getElementById(`sim_btn_${lineId}`);
+        const arrow = document.getElementById(`sim_arrow_${lineId}`);
+        const drawer = document.getElementById(`sim_drawer_${lineId}`);
+        if (btn) btn.classList.toggle('is-open', st.open);
+        if (arrow) arrow.textContent = st.open ? '▾' : '▸';
+        if (drawer) drawer.classList.toggle('hidden', !st.open);
+        if (st.open) renderSimulatorDrawer(lineId);
+    };
+
+    window.setSimMode = function (lineId, mode) {
+        const st = ensureSimState(lineId);
+        if (st.mode === mode) return;
+        st.mode = mode;
+        const res = solvePlant(appState);
+        st.shares = deriveSharesFromLine(res.lines[lineId], mode);
+        st.locked = {};
+        st.totalTons = res.lines[lineId].targetTons;
+        st.useMaxFit = false;
+        renderSimulatorDrawer(lineId);
+    };
+
+    window.onSimTotalChange = function (lineId, value) {
+        const st = ensureSimState(lineId);
+        st.useMaxFit = false;
+        st.totalTons = value === '' ? 0 : Math.max(0, parseFloat(value) || 0);
+        const chip = document.getElementById(`sim_maxfit_${lineId}`);
+        if (chip) chip.classList.remove('active');
+        patchSimulatorPreview(lineId);
+    };
+
+    window.toggleSimMaxFit = function (lineId) {
+        const st = ensureSimState(lineId);
+        st.useMaxFit = !st.useMaxFit;
+        const chip = document.getElementById(`sim_maxfit_${lineId}`);
+        if (chip) chip.classList.toggle('active', st.useMaxFit);
+        patchSimulatorPreview(lineId);
+    };
+
+    window.onSimSliderInput = function (lineId, product, value) {
+        const st = ensureSimState(lineId);
+        const lockedKeys = getLockedKeys(st);
+        if (lockedKeys.includes(product)) return;
+
+        const num = parseFloat(value);
+        st.shares = rebalanceShares(st.shares, product, Number.isFinite(num) ? num : 0, lockedKeys);
+
+        // Update slider positions in-place (including clamping the dragged slider when a lock caps it)
+        Object.keys(st.shares).forEach(k => {
+            const slider = document.getElementById(`sim_range_${lineId}_${k}`);
+            if (slider) {
+                slider.value = st.shares[k];
+            }
+        });
+        patchSimulatorPreview(lineId);
+    };
+
+    window.applySimulatorToLine = function (lineId) {
+        const st = ensureSimState(lineId);
+        const sim = simulateLineShares(appState, lineId, st);
+        if (sim.simError) return;
+
+        undoSnapshot = cloneState(appState);
+        document.getElementById('btn_undo_reset').classList.remove('hidden');
+
+        Object.entries(sim.simulatedTargets).forEach(([p, tons]) => {
+            appState.lines[lineId].products[p].target = tons;
         });
 
-        virtualStateOverrideTracker[mappedInputElementTargetID] = Math.max(0, temporaryStepVal);
-
-        let stepCalculatedRealitiesOutputsMap = executeCapacitySolverLogic(virtualStateOverrideTracker);
-        let computedStepYValue = queryVirtualOutputsMetricsRealityValue(assignedYAxis, stepCalculatedRealitiesOutputsMap);
-        
-        structuredCurvePointsDataset.push({ x: temporaryStepVal, y: computedStepYValue });
-    }
-
-    // Update dataset with new high-res curve
-    simulationChartInstance.data.datasets[0].data = structuredCurvePointsDataset;
-    simulationChartInstance.data.datasets[1].data = [{ 
-        x: extractActiveRealityDisplayVal(assignedXAxis), 
-        y: extractActiveRealityDisplayVal(assignedYAxis) 
-    }];
-
-    // Update axis labels
-    simulationChartInstance.options.scales.x.title.text = prettyLabels[assignedXAxis].toUpperCase();
-    simulationChartInstance.options.scales.y.title.text = prettyLabels[assignedYAxis].toUpperCase();
-
-    // --- STABLE AXIS LOCKING ---
-    simulationChartInstance.options.scales.x.min = limits.min;
-    simulationChartInstance.options.scales.x.max = limits.max;
-    simulationChartInstance.options.scales.y.min = 0;
-    delete simulationChartInstance.options.scales.y.suggestedMax; // Allow Y-axis to scale naturally for tonnage
-    
-    simulationChartInstance.update('none'); 
-}
-
-// Deep reader parsing specific properties parameters records objects out of simulated records output maps
-function queryVirtualOutputsMetricsRealityValue(metricKey, virtualOutputsSnapshotRecord) {
-    if (metricKey === 'combined_active_tonnage') return virtualOutputsSnapshotRecord.plant.active_total;
-    if (metricKey === 'line1_total_out') return virtualOutputsSnapshotRecord.l1.total_tonnage;
-    if (metricKey === 'line2_total_out') return virtualOutputsSnapshotRecord.l2.total_tonnage;
-
-    let parts = metricKey.split('_');
-    if (parts.length === 2) {
-        let line = parts[0];
-        let prop = parts[1];
-        if (prop === 'gross') return virtualOutputsSnapshotRecord[line].gross;
-        if (prop === 'ooe') return virtualOutputsSnapshotRecord[line].ooe;
-        if (prop === 'au') return virtualOutputsSnapshotRecord[line].au_active;
-    } else if (parts.length === 3) {
-        let line = parts[0];
-        let prod = parts[1];
-        let type = parts[2];
-        let prodItem = virtualOutputsSnapshotRecord[line].products[prod];
-        if (!prodItem) return 0;
-        if (type === 'speed') return prodItem.speed;
-        if (type === 'time') return prodItem.calculatedTimePct;
-        if (type === 'output') return prodItem.calculatedOutputPct;
-        if (type === 'mass') return prodItem.calculatedMass;
-        if (type === 'delta') return prodItem.calculatedMass - prodItem.demand;
-    }
-    return 0;
-}
-
-// STATE MANAGEMENT ARCHITECTURE
-function captureCurrentState() {
-    let state = {
-        overrides: {},
-        mode: currentEngineMode,
-        sharedOp: document.getElementById('shared_operator_toggle').checked
+        st.open = false;
+        renderStructure();
+        recomputeAndPatch();
     };
-    
-    // Grab all active user overrides
-    document.querySelectorAll('input[id^="override_"]').forEach(box => {
-        if (box.value !== '') state.overrides[box.id] = parseFloat(box.value);
-    });
-    
-    return state;
-}
 
-function saveScenarioState() {
-    const state = captureCurrentState();
-    const encodedState = btoa(JSON.stringify(state)); // Base64 encode for safety
-    
-    // 1. Save to Local Storage (survives refreshes)
-    localStorage.setItem('ultrawide_sop_state', encodedState);
-    
-    // 2. Update URL silently so you can copy/paste it to the COO
-    const newUrl = window.location.protocol + "//" + window.location.host + window.location.pathname + '?scenario=' + encodedState;
-    window.history.replaceState({path: newUrl}, '', newUrl);
-}
+    function renderSimulatorDrawer(lineId) {
+        const drawer = document.getElementById(`sim_drawer_${lineId}`);
+        if (!drawer) return;
+        const st = ensureSimState(lineId);
+        const enabledKeys = PRODUCTS.filter(p => appState.lines[lineId].products[p].enabled);
 
-function loadScenarioState() {
-    let encodedState = null;
-    
-    // Check URL parameters first (if COO opens your shared link)
-    const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.has('scenario')) {
-        encodedState = urlParams.get('scenario');
-    } else {
-        // Fallback to local storage
-        encodedState = localStorage.getItem('ultrawide_sop_state');
+        const totalControlHtml = st.mode === 'mix' ? `
+            <div class="sim-total-row">
+                <div class="input-field">
+                    <label for="sim_total_${lineId}">Total Target (t)</label>
+                    <input type="number" step="1" min="0" id="sim_total_${lineId}" value="${Number(st.totalTons || 0).toFixed(1)}"
+                        oninput="onSimTotalChange('${lineId}', this.value)" autocomplete="off" class="solver-input">
+                </div>
+                <button type="button" id="sim_maxfit_${lineId}" class="sim-chip-btn ${st.useMaxFit ? 'active' : ''}"
+                    onclick="toggleSimMaxFit('${lineId}')" title="Fill exact maximum tons inside the 5/7 window with 0 h overtime">
+                    Max in 5/7
+                </button>
+            </div>
+        ` : '';
+
+        const lockedKeys = getLockedKeys(st);
+        const maxLockable = Math.max(0, enabledKeys.length - 2);
+
+        const slidersHtml = enabledKeys.map(p => {
+            const isLocked = lockedKeys.includes(p);
+            const canLockMore = isLocked || lockedKeys.length < maxLockable;
+            const lockBtnHtml = enabledKeys.length >= 3 ? `
+                <button type="button"
+                    class="sim-lock-btn ${isLocked ? 'is-locked' : ''}"
+                    id="sim_lock_${lineId}_${p}"
+                    ${canLockMore ? '' : 'disabled'}
+                    onclick="toggleSimLock('${lineId}', '${p}')"
+                    title="${isLocked ? 'Unlock this slider' : (canLockMore ? 'Lock this slider so only the others move' : 'At least 2 sliders must stay unlocked')}">
+                    ${isLocked ? '🔒' : '🔓'}
+                </button>
+            ` : '';
+
+            return `
+                <div class="sim-slider-row ${isLocked ? 'is-locked' : ''}">
+                    <div class="sim-slider-head">
+                        <span class="sim-prod-label">
+                            <span class="legend-dot seg-${p}"></span>
+                            ${PRODUCT_LABELS[p]}
+                            ${lockBtnHtml}
+                        </span>
+                        <span class="sim-val-readout" id="sim_lbl_${lineId}_${p}">0.0% → 0.0 t</span>
+                    </div>
+                    <input type="range" min="0" max="100" step="0.5" value="${st.shares[p] ?? 0}"
+                        id="sim_range_${lineId}_${p}"
+                        class="sim-range range-${p}"
+                        ${isLocked ? 'disabled' : ''}
+                        oninput="onSimSliderInput('${lineId}', '${p}', this.value)">
+                </div>
+            `;
+        }).join('');
+
+        drawer.innerHTML = `
+            <div class="sim-mode-bar">
+                <button type="button" class="sim-mode-btn ${st.mode === 'time' ? 'active' : ''}" onclick="setSimMode('${lineId}', 'time')">% of Time</button>
+                <button type="button" class="sim-mode-btn ${st.mode === 'mix' ? 'active' : ''}" onclick="setSimMode('${lineId}', 'mix')">% of Output Mix</button>
+            </div>
+            ${totalControlHtml}
+            <div class="sim-sliders-list">${slidersHtml}</div>
+            <div id="sim_error_${lineId}" class="sim-error-msg hidden"></div>
+            <div id="sim_compare_${lineId}" class="sim-compare-box"></div>
+            <div class="sim-actions">
+                <button type="button" id="sim_apply_${lineId}" class="sim-apply-btn" onclick="applySimulatorToLine('${lineId}')">Apply to ${LINE_LABELS[lineId]}</button>
+                <button type="button" class="sim-cancel-btn" onclick="toggleLineSimulator('${lineId}')">Close</button>
+            </div>
+        `;
+
+        patchSimulatorPreview(lineId);
     }
 
-    if (encodedState) {
-        try {
-            const state = JSON.parse(atob(encodedState));
-            
-            // Restore Engine Mode
-            if (state.mode !== currentEngineMode) toggleEngineMode();
-            
-            // Restore Shared Operator Checkbox
-            document.getElementById('shared_operator_toggle').checked = state.sharedOp;
-            
-            // Restore Overrides
-            for (const [id, val] of Object.entries(state.overrides)) {
-                const el = document.getElementById(id);
-                if (el) {
-                    el.value = val;
-                    handleOverrideInput(el); // Force UI styling updates
-                }
-            }
-        } catch (e) {
-            console.error("Failed to parse scenario state.", e);
+    function patchSimulatorPreview(lineId) {
+        const st = simUiState[lineId];
+        if (!st || !st.open) return;
+
+        const sim = simulateLineShares(appState, lineId, st);
+        const curLine = sim.currentResult.lines[lineId];
+        const simLine = sim.simResult.lines[lineId];
+        const curOpOt = sim.currentResult.plant.operatorExtraClockHours;
+        const simOpOt = sim.simResult.plant.operatorExtraClockHours;
+
+        if (st.mode === 'mix' && st.useMaxFit) {
+            const totalInput = document.getElementById(`sim_total_${lineId}`);
+            if (totalInput) totalInput.value = sim.maxMixTons.toFixed(1);
         }
+
+        Object.keys(st.shares).forEach(p => {
+            const lbl = document.getElementById(`sim_lbl_${lineId}_${p}`);
+            const tons = sim.simulatedTargets[p] ?? 0;
+            if (lbl) lbl.textContent = `${st.shares[p].toFixed(1)}% → ${tons.toFixed(1)} t`;
+        });
+
+        const errEl = document.getElementById(`sim_error_${lineId}`);
+        const applyBtn = document.getElementById(`sim_apply_${lineId}`);
+        if (errEl) {
+            if (sim.simError) {
+                errEl.textContent = sim.simError;
+                errEl.classList.remove('hidden');
+            } else {
+                errEl.textContent = '';
+                errEl.classList.add('hidden');
+            }
+        }
+        if (applyBtn) {
+            applyBtn.disabled = Boolean(sim.simError);
+            applyBtn.style.opacity = sim.simError ? '0.5' : '1';
+        }
+
+        const compareEl = document.getElementById(`sim_compare_${lineId}`);
+        if (!compareEl) return;
+
+        const delDelta = simLine.producedOnLineTons - curLine.producedOnLineTons;
+        const delCls = delDelta > 0.05 ? 'sim-delta-good' : (delDelta < -0.05 ? 'sim-delta-warn' : '');
+        const delSign = delDelta > 0.05 ? '+' : '';
+
+        const otDelta = simLine.extraClockHours - curLine.extraClockHours;
+        const otCls = simLine.impossible ? 'sim-delta-bad' : (otDelta > 0.05 ? 'sim-delta-warn' : (otDelta < -0.05 ? 'sim-delta-good' : ''));
+        const opDelta = simOpOt - curOpOt;
+        const opCls = sim.simResult.plant.hasImpossibleLine ? 'sim-delta-bad' : (opDelta > 0.05 ? 'sim-delta-warn' : (opDelta < -0.05 ? 'sim-delta-good' : ''));
+
+        compareEl.innerHTML = `
+            <div class="sim-compare-row">
+                <span class="sim-compare-label">Deliverable (5/7)</span>
+                <span class="sim-compare-vals">${curLine.producedOnLineTons.toFixed(1)} → <span class="${delCls}">${simLine.producedOnLineTons.toFixed(1)} t (${delSign}${delDelta.toFixed(1)})</span></span>
+            </div>
+            <div class="sim-compare-row">
+                <span class="sim-compare-label">Line Extra Shift</span>
+                <span class="sim-compare-vals">${curLine.extraClockHours.toFixed(1)} → <span class="${otCls}">+${simLine.extraClockHours.toFixed(1)} h${simLine.impossible ? ' (>168!)' : ''}</span></span>
+            </div>
+            <div class="sim-compare-row">
+                <span class="sim-compare-label">Operator OT (Plant)</span>
+                <span class="sim-compare-vals">${curOpOt.toFixed(1)} → <span class="${opCls}">+${simOpOt.toFixed(1)} h</span></span>
+            </div>
+        `;
     }
-}
+
+    window.addEventListener('DOMContentLoaded', () => {
+        loadInitialState();
+        renderStructure();
+        recomputeAndPatch();
+    });
+})();

@@ -15,37 +15,35 @@
     --editor-font-size: 13px;
     --editor-line-height: 24px;
     --editor-padding-y: 12px;
-} /*[cite: 5] */
+}
 
-* {
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
-} /*[cite: 5] */
+@layer base {
+    * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+    }
 
-body, html {
-    height: 100vh;
-    font-family: var(--font-main);
-    background-color: var(--bg-color);
-    color: var(--text-main);
-    overflow: hidden;
-} /*[cite: 5] */
+    body, html {
+        font-family: var(--font-main);
+    }
+}
 
 /* Custom scrollbar configurations for industrial dashboard aesthetics */
 ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
-} /*[cite: 6] */
+}
 
 ::-webkit-scrollbar-track {
     background: #0f172a;
-} /*[cite: 6] */
+}
 
 ::-webkit-scrollbar-thumb {
     background: #334155;
     border-radius: 4px;
-} /*[cite: 6] */
+}
 
 ::-webkit-scrollbar-thumb:hover {
     background: #f97316;
-} /*[cite: 6] */
+}
