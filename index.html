@@ -4,13 +4,47 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>FLINN Toolz</title>
+
+    <!-- Standardized Directory CSS Links: Base first, then Specific -->
     <link rel="stylesheet" href="css/global.css">
+    <link rel="stylesheet" href="css/landing.css">
 </head>
 <body>
-    <nav class="main-nav">
-        <a href="index.html">🏠 Overview</a>
-        <a href="tool_1.html">🧮 Capacity Solver</a>
-        <a href="tool_2.html">📷 QR Generator</a>
-    </nav>
+    <header class="landing-header">
+        <div class="landing-header-inner">
+            <h1 class="landing-title">FLINN Toolz</h1>
+            <span class="landing-subtitle">Plant Operations Toolkit</span>
+        </div>
+    </header>
+
+    <main class="landing-main">
+        <span class="section-label">Available Tools</span>
+
+        <section class="tools-grid">
+            <a href="tool_1.html" class="tool-card">
+                <div class="tool-card-top">
+                    <div class="tool-icon" aria-hidden="true">🧮</div>
+                    <span class="tool-tag">Planning</span>
+                </div>
+                <h2 class="tool-name">Capacity Planner</h2>
+                <p class="tool-desc">
+                    Simulate weekly 3-line capacity, OEE, priority order, multi-line overflow, and What-If mixes.
+                </p>
+                <span class="tool-link">Open Capacity Planner →</span>
+            </a>
+
+            <a href="tool_2.html" class="tool-card">
+                <div class="tool-card-top">
+                    <div class="tool-icon" aria-hidden="true">📷</div>
+                    <span class="tool-tag">Floor</span>
+                </div>
+                <h2 class="tool-name">QR Generator</h2>
+                <p class="tool-desc">
+                    Paste Excel rows to generate deduplicated, scannable article, quantity, and date QR cards.
+                </p>
+                <span class="tool-link">Open QR Generator →</span>
+            </a>
+        </section>
+    </main>
 </body>
 </html>

@@ -8,6 +8,8 @@ body, html {
 
 .layout { display: flex; height: 100vh; width: 100%; }
 .sidebar { width: 380px; background-color: var(--sidebar-bg); border-right: 1px solid var(--border-color); padding: 20px; display: flex; flex-direction: column; gap: 20px; box-shadow: 2px 0 10px rgba(0, 0, 0, 0.03); z-index: 10; }
+.back-link { align-self: flex-start; flex-shrink: 0; font-size: 0.8rem; font-weight: 600; color: var(--text-muted); text-decoration: none; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border-color); background-color: #f8fafc; transition: all 0.15s ease; }
+.back-link:hover { color: var(--text-main); border-color: var(--accent-blue); background-color: #ffffff; }
 
 .input-group { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .input-group label { font-size: 0.85rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
